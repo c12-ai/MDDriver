@@ -1,0 +1,1576 @@
+'use strict';
+
+const element = (id) => document.getElementById(id);
+const routeInput = element('route-value');
+const confirmation = element('confirmed');
+const startButton = element('start-button');
+const refreshButton = element('refresh-button');
+const disconnectButton = element('disconnect-button');
+const autoRefresh = element('auto-refresh');
+const exclusiveWord = element('exclusive-control-word');
+const statusMessage = element('status-message');
+const connectButton = element('connect-button');
+const saveSettingsButton = element('save-settings-button');
+const connectionFields = {
+  host: element('robot-ip'),
+  port: element('robot-port'),
+  unit_id: element('robot-unit'),
+  plan_id: element('robot-plan'),
+  route_index: element('robot-route-index'),
+};
+const tcpInputs = [connectionFields.host, connectionFields.port];
+const settingsNumbers = ['unit_id', 'plan_id', 'route_index'];
+const ioFields = {
+  inputs: {
+    start: element('io-start'),
+    allow_move: element('io-allow-move'),
+    validate: element('io-validate'),
+    motor_on: element('io-motor-on'),
+    clear_error: element('io-clear-error'),
+  },
+  outputs: {
+    safety_ok: element('io-safety-ok'),
+    remote: element('io-remote'),
+    request: element('io-request'),
+    running: element('io-running'),
+    paused: element('io-paused'),
+    fault: element('io-fault'),
+    motor: element('io-motor'),
+  },
+};
+const settingsInputs = [
+  exclusiveWord,
+  connectionFields.unit_id,
+  connectionFields.plan_id,
+  connectionFields.route_index,
+  ...Object.values(ioFields.inputs),
+  ...Object.values(ioFields.outputs),
+];
+const configurationInputs = [...tcpInputs, ...settingsInputs];
+
+const statusFields = {
+  remote: [['已启用', 'positive'], ['未启用', 'attention']],
+  safety_ok: [['已解除', 'positive'], ['未解除', 'negative']],
+  motor: [['已打开', 'positive'], ['已关闭', 'neutral']],
+  request: [['有效', 'attention'], ['未激活', 'neutral']],
+  running: [['运行中', 'positive'], ['未运行', 'neutral']],
+  paused: [['已暂停', 'attention'], ['未暂停', 'neutral']],
+  fault: [['有故障', 'negative'], ['无故障', 'positive']],
+};
+
+const stepLabels = { ok: '已完成', error: '失败', pending: '未执行' };
+let config = null;
+let busy = null;
+let unknownOutcome = false;
+let staleConnectionMessage = '';
+let lastFeedback = null;
+let lastFeedbackTime = '';
+let feedbackCurrent = false;
+let pollTimer = null;
+let pollRequest = null;
+let activeTab = 'robot';
+
+function settingsDraft() {
+  return {
+    unit_id: connectionFields.unit_id.valueAsNumber,
+    plan_id: connectionFields.plan_id.valueAsNumber,
+    route_index: connectionFields.route_index.valueAsNumber,
+    exclusive_control_word: exclusiveWord.checked,
+    inputs: bitDraft(ioFields.inputs),
+    outputs: bitDraft(ioFields.outputs),
+  };
+}
+
+function connectionDraft() {
+  return {
+    host: connectionFields.host.value.trim(),
+    port: connectionFields.port.valueAsNumber,
+    ...settingsDraft(),
+  };
+}
+
+function bitDraft(fields) {
+  return Object.fromEntries(Object.entries(fields).map(([key, input]) =>
+    [key, input.value === '' ? null : input.valueAsNumber]));
+}
+
+function sameSettings(draft, selected) {
+  return Object.entries(draft).every(([key, value]) => selected?.[key] === value);
+}
+
+function isRobotSettingsChanged() {
+  if (!config || config.mode !== 'robot' || config.can_configure !== true) return false;
+  const { inputs, outputs, ...settings } = settingsDraft();
+  return !(
+    sameSettings(settings, config) &&
+    sameSettings(inputs, config.inputs) &&
+    sameSettings(outputs, config.outputs)
+  );
+}
+
+function updateControls() {
+  const canConfigure = config?.can_configure === true;
+  const configured = config?.mode === 'robot';
+  const connected = config?.session_connected === true;
+  const settingsChanged = isRobotSettingsChanged();
+  const locked = Boolean(staleConnectionMessage || unknownOutcome);
+  const available = connected && feedbackCurrent && config.exclusive_control_word === true &&
+    config.start_allowed === true && !settingsChanged && !locked;
+  const canEdit = config?.can_reconfigure ?? !(configured && config.blocked_reason);
+  const editingTcp = canConfigure && !connected && busy === null && canEdit && !locked;
+  const editingSettings = canConfigure && busy === null && canEdit && !locked;
+
+  for (const input of tcpInputs) input.disabled = !editingTcp;
+  connectButton.disabled = !editingTcp;
+  connectButton.textContent = busy === 'connect' ? '正在连接…' : (connected ? '已连接' : '连接机器人');
+
+  for (const input of settingsInputs) input.disabled = !editingSettings;
+  saveSettingsButton.hidden = !connected;
+  saveSettingsButton.disabled = !connected || !editingSettings || !settingsChanged;
+  saveSettingsButton.textContent = busy === 'settings' ? '正在应用…' : '应用参数';
+
+  routeInput.disabled = !available || busy !== null;
+  confirmation.disabled = routeInput.disabled;
+  startButton.disabled = routeInput.disabled || !confirmation.checked;
+  refreshButton.disabled = !configured || (!connected && canConfigure) ||
+    busy !== null || Boolean(staleConnectionMessage);
+  disconnectButton.hidden = !connected;
+  disconnectButton.disabled = !connected || busy !== null || Boolean(staleConnectionMessage);
+  if (config) {
+    element('mode-tag').dataset.mode = connected ? 'robot' : 'disconnected';
+    element('mode-text').textContent = connected ? '已连接' : (configured ? '已断开' : '待连接');
+  }
+  element('start-button-text').textContent = busy === 'start' ? '正在启动…' : '启动机器人';
+
+  const block = staleConnectionMessage ||
+    (unknownOutcome && '启动结果未确认。核对当前状态后再恢复操作。') ||
+    (connected && settingsChanged && '运行参数已修改，请点击「应用参数」使其生效（不会断开 TCP）。') ||
+    config?.blocked_reason ||
+    (connected && !feedbackCurrent && '当前反馈未知，请先成功读取状态。') ||
+    (!connected && (canConfigure ? '请先连接机器人。' : '请先刷新状态建立连接。')) || '';
+  showBlockedReason(block);
+  schedulePoll(activeTab === 'robot' && config?.supports_status_poll === true && connected &&
+    !staleConnectionMessage && !busy && !document.hidden && autoRefresh.checked);
+}
+
+function schedulePoll(enabled) {
+  if (!enabled) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  } else if (pollTimer === null && pollRequest === null) {
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (document.hidden) return;
+      pollRequest = readStatus(true).finally(() => {
+        pollRequest = null;
+        updateControls();
+      });
+    }, 1000);
+  }
+}
+
+function showBlockedReason(message) {
+  const reason = element('blocked-reason');
+  reason.textContent = message;
+  reason.hidden = !message;
+}
+
+function showRouteError(message) {
+  const error = element('route-error');
+  error.textContent = message;
+  error.hidden = !message;
+  if (message) {
+    routeInput.setAttribute('aria-invalid', 'true');
+  } else {
+    routeInput.removeAttribute('aria-invalid');
+  }
+}
+
+function showConnectionMessage(message, state = '') {
+  const field = element('connection-message');
+  field.textContent = message;
+  field.dataset.state = state;
+  field.hidden = !message;
+}
+
+function showSettingsMessage(message, state = '') {
+  const field = element('settings-message');
+  field.textContent = message;
+  field.dataset.state = state;
+  field.hidden = !message;
+}
+
+function showRouteRegisterPreview() {
+  const index = connectionFields.route_index.valueAsNumber;
+  const register = 20 + 2 * index;
+  element('route-preview').textContent = Number.isInteger(index) && index >= 2 && index <= 15
+    ? `按 v2.0.0 地址表，工程 ID（IntIn0）固定写 HR 20–21，路由 mTIntIn${index} 写 HR ${register}–${register + 1}。`
+    : '请输入 2–15 范围内的路由变量编号。';
+}
+
+const inputLabels = { clear_error: '清错', motor_on: '电机使能', validate: '确认方案',
+  allow_move: '允许运动', start: '启动' };
+
+function showControlPreview() {
+  const preview = element('control-inputs-preview');
+  const groups = new Map();
+  for (const [name, bit] of Object.entries(bitDraft(ioFields.inputs))) {
+    if (!Number.isInteger(bit) || bit < 0 || bit > 255) continue;
+    const address = 4 + Math.floor(bit / 16);
+    if (!groups.has(address)) groups.set(address, []);
+    groups.get(address).push(`${inputLabels[name]} bit ${bit % 16}`);
+  }
+  const lines = Array.from(groups).sort(([a], [b]) => a - b)
+    .map(([address, signals]) => `HR[${address}]（${signals.join('、')}）`);
+  preview.textContent = lines.length ? `FC10 整字写入 ${lines.join('、')}。` : '请填写控制输入位号。';
+}
+
+function showStatus(status, sampledAt) {
+  lastFeedback = status;
+  feedbackCurrent = Boolean(status);
+  const received = Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
+  lastFeedbackTime = status ? received.toLocaleTimeString('zh-CN', {hour12: false}) : '';
+  renderFeedback();
+  statusMessage.dataset.state = status ? 'current' : 'unknown';
+  if (status) statusMessage.textContent = `读取于 ${lastFeedbackTime}`;
+}
+
+function markFeedbackUnknown(reason) {
+  feedbackCurrent = false;
+  confirmation.checked = false;
+  renderFeedback();
+  statusMessage.dataset.state = 'stale';
+  const last = lastFeedback ? `上次成功读取于 ${lastFeedbackTime}。` : '尚无有效读数。';
+  statusMessage.textContent = `当前反馈未知。 ${reason} ${last}`;
+}
+
+function renderFeedback() {
+  const status = lastFeedback;
+  const historical = status !== null && !feedbackCurrent;
+  for (const [name, values] of Object.entries(statusFields)) {
+    const value = status?.[name];
+    const [label, state] = typeof value === 'boolean' ? values[value ? 0 : 1] : ['未知', 'unknown'];
+    const field = element(`status-${name}`);
+    field.textContent = historical ? `上次${label}` : label;
+    field.dataset.state = historical ? 'stale' : state;
+    const bit = config?.outputs?.[name];
+    if (typeof value === 'boolean' && Number.isInteger(bit)) {
+      const address = 202 + Math.floor(bit / 16);
+      const word = status.registers?.[address];
+      const source = document.createElement('small');
+      source.className = 'signal-source';
+      source.textContent = `BitOut${bit} · HR[${address}] bit ${bit % 16}`;
+      if (Number.isInteger(word)) source.textContent += ` = ${(word >>> (bit % 16)) & 1}`;
+      field.append(source);
+    }
+  }
+
+  const planField = element('status-plan_id');
+  planField.textContent = Number.isInteger(status?.plan_id)
+    ? `${historical ? '上次 ' : ''}${status.plan_id}` : (status ? '未读取' : '未知');
+  planField.dataset.state = historical ? 'stale' : (status ? 'neutral' : 'unknown');
+
+  const words = Object.entries(status?.registers ?? {});
+  element('register-details').hidden = words.length === 0;
+  element('register-details').querySelector('summary').textContent = historical
+    ? `上次成功读取的原始反馈 · ${lastFeedbackTime}` : '本次读取的原始反馈';
+  element('register-values').textContent = words.map(([address, word]) =>
+    `FC03 · HR[${address}]  ${hexWord(word)}`).join('\n');
+
+}
+
+function hexWord(word) {
+  return `0x${word.toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+function showRegisterWrites(writes) {
+  const body = element('register-write-rows');
+  body.replaceChildren();
+  element('register-write-log').hidden = !Array.isArray(writes);
+  if (!Array.isArray(writes)) return;
+  if (writes.length === 0) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = 4;
+    cell.textContent = '本次启动未下发寄存器写请求。';
+    return;
+  }
+  for (const write of writes) {
+    const row = body.insertRow();
+    row.insertCell().textContent = String(write.elapsed_ms);
+    const end = write.address + write.words.length - 1;
+    row.insertCell().textContent = end === write.address ? String(write.address) : `${write.address}–${end}`;
+    row.insertCell().textContent = write.words.map(hexWord).join(' ');
+    row.insertCell().textContent = write.acknowledged ? '已收到' : '未确认';
+  }
+}
+
+function showResult(message, outcome, steps = [], registerWrites) {
+  showRegisterWrites(registerWrites);
+  const result = element('result-message');
+  result.dataset.state = outcome;
+  result.textContent = message;
+
+  const list = element('result-steps');
+  list.replaceChildren();
+  for (const step of steps) {
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    const state = document.createElement('span');
+    label.textContent = step.label;
+    state.className = 'step-state';
+    state.dataset.state = step.state;
+    state.textContent = stepLabels[step.state] ?? '状态未知';
+    item.append(label, state);
+    list.append(item);
+  }
+  list.hidden = steps.length === 0;
+}
+
+async function requestJSON(path, options) {
+  const response = await fetch(path, { cache: 'no-store', ...options });
+  const payload = await response.json();
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('服务返回了无效响应。');
+  }
+  return payload;
+}
+
+function invalidateConnection(message, clearHistory = true) {
+  showRegisterWrites();
+  staleConnectionMessage = message;
+  // An unconfirmed target must not inherit a different robot's history.
+  if (clearHistory) showStatus(null);
+  markFeedbackUnknown(message);
+  showConnectionMessage(message, 'error');
+}
+
+function matchesCurrentConnection(response) {
+  if (!Number.isInteger(response.connection_id) || response.connection_id === config.connection_id) {
+    if (typeof response.session_connected === 'boolean') {
+      config.session_connected = response.session_connected;
+      if (!response.session_connected) {
+        markFeedbackUnknown(response.message || '连接已断开。');
+      }
+    }
+    return true;
+  }
+
+  invalidateConnection('当前连接已在其他页面切换，请重新加载页面。');
+  return false;
+}
+
+function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
+  if (nextConfig.supports_register_io !== true) {
+    throw new Error('当前端口运行的是旧版工作台服务。请打开新版保持寄存器工作台的网址。');
+  }
+  if (!['disconnected', 'robot'].includes(nextConfig.mode) || !Number.isInteger(nextConfig.connection_id)) {
+    throw new Error('运行配置无效。');
+  }
+
+  config = nextConfig;
+  element('auto-refresh-option').hidden = config.supports_status_poll !== true;
+  const connected = config.mode === 'robot';
+  const canConfigure = config.can_configure === true;
+  staleConnectionMessage = '';
+  confirmation.checked = false;
+  if (!preserveFeedback) {
+    showStatus(null);
+    statusMessage.textContent = config.session_connected || !canConfigure
+      ? '请点击刷新状态'
+      : '请先连接机器人';
+    showRouteError('');
+    showResult('发起启动后，这里会显示执行步骤和结果。', 'idle');
+    routeInput.value = '';
+  }
+
+  element('mode-description').textContent = connected
+    ? (config.start_allowed ? '启动操作将向当前机器人发送请求。' : '当前仅提供状态读取。')
+    : '连接机器人后，可填写路由值并启动。';
+  element('endpoint').textContent = config.endpoint || '—';
+  element('plan-id').textContent = connected ? config.plan_id : '—';
+  element('route-address').textContent = connected && Number.isInteger(config.route_address)
+    ? `${config.route_address}–${config.route_address + 1}`
+    : '—';
+  const routeIndex = element('route-index');
+  routeIndex.hidden = !connected || !Number.isInteger(config.route_index);
+  routeIndex.textContent = routeIndex.hidden ? '' : `mTIntIn${config.route_index}`;
+  element('confirmation').hidden = !connected;
+  const registers = config.control_addresses;
+  const addressText = Array.isArray(registers) && registers.length ? ` ${registers.join('、')} ` : '';
+  element('confirmation-text').textContent =
+    `我已核对现场，确认写入控制字 HR${addressText}并启动方案 ${config.plan_id}。`;
+  element('connection-card').hidden = !canConfigure;
+  element('settings-card').hidden = !canConfigure;
+
+  if (canConfigure) {
+    for (const [key, input] of Object.entries(connectionFields)) input.value = config[key];
+    exclusiveWord.checked = config.exclusive_control_word === true;
+    showRouteRegisterPreview();
+    for (const [direction, fields] of Object.entries(ioFields)) {
+      for (const [key, input] of Object.entries(fields)) input.value = config[direction][key] ?? '';
+    }
+    showControlPreview();
+  }
+
+  updateControls();
+}
+
+async function submitConnection(data) {
+  busy = 'connect';
+  confirmation.checked = false;
+  showSettingsMessage('');
+  showConnectionMessage('正在建立 TCP 连接，建连后等待 3 秒再读取状态…');
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (staleConnectionMessage) return;
+    showStatus(null);
+    const payload = { ...data, connection_id: config.connection_id };
+    const response = await requestJSON('/api/connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (response.ok !== true) {
+      if (matchesCurrentConnection(response)) {
+        const reason = response.message || '无法连接机器人。';
+        markFeedbackUnknown(reason);
+        showConnectionMessage(reason, 'error');
+      }
+      return;
+    }
+
+    applyConfig(response.config);
+    showStatus(response.status, response.sampled_at);
+    element('io-options').open = false;
+    showConnectionMessage(`已建立 TCP 连接 ${config.host}:${config.port}（如需更换 IP 或端口请先断开连接）。`, 'connected');
+  } catch {
+    invalidateConnection('未收到连接结果，请重新加载页面核对当前目标。', true);
+  } finally {
+    busy = null;
+    updateControls();
+  }
+}
+
+function validateRobotSettings(showError) {
+  const invalidNumber = settingsNumbers.find((key) => !connectionFields[key].validity.valid);
+  if (invalidNumber) {
+    const input = connectionFields[invalidNumber];
+    const label = input.labels[0].textContent;
+    showError(input, `${label}必须是 ${input.min}–${input.max} 范围内的整数。`);
+    return false;
+  }
+
+  for (const [direction, fields] of Object.entries(ioFields)) {
+    const label = direction === 'inputs' ? '控制输入（mTBitIn）' : '状态反馈（mTBitOut）';
+    const used = new Set();
+    for (const input of Object.values(fields)) {
+      if (!input.required && input.value === '' && !input.validity.badInput) continue;
+      if (!input.validity.valid) {
+        showError(input, `${label}位号必须是 0–255 的整数。`, 'io-options');
+        return false;
+      }
+      const bit = input.valueAsNumber;
+      if (used.has(bit)) {
+        showError(input, `${label}位号不能重复。`, 'io-options');
+        return false;
+      }
+      used.add(bit);
+    }
+  }
+  return true;
+}
+
+function connectRobot(event) {
+  event.preventDefault();
+  if (connectButton.disabled || busy !== null) return;
+
+  const draft = connectionDraft();
+  const octets = draft.host.split('.');
+  if (octets.length !== 4 || octets.some((part) => !/^(?:0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255)) {
+    showInvalidSetting(connectionFields.host, '请输入有效的机器人 IPv4 地址。');
+    return;
+  }
+  if (!connectionFields.port.validity.valid) {
+    showInvalidSetting(connectionFields.port, '端口必须是 1–65535 范围内的整数。');
+    return;
+  }
+  if (!validateRobotSettings(showInvalidSettingsField)) return;
+
+  void submitConnection(draft);
+}
+
+async function submitSettings(data) {
+  busy = 'settings';
+  confirmation.checked = false;
+  showSettingsMessage('正在应用运行参数…');
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (staleConnectionMessage) return;
+    const response = await requestJSON('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...data, connection_id: config.connection_id }),
+    });
+    if (response.ok !== true) {
+      if (matchesCurrentConnection(response)) {
+        const reason = response.message || '应用参数失败。';
+        showSettingsMessage(reason, 'error');
+      }
+      return;
+    }
+
+    applyConfig(response.config, { preserveFeedback: true });
+    if (response.status) {
+      showStatus(response.status, response.sampled_at);
+    }
+    showSettingsMessage('参数已更新（TCP 连接保持不断）。', 'connected');
+  } catch {
+    invalidateConnection('未收到参数更新结果，请重新加载页面核对。', false);
+  } finally {
+    busy = null;
+    updateControls();
+  }
+}
+
+function saveRobotSettings(event) {
+  if (event) event.preventDefault();
+  if (!config?.session_connected || busy !== null || !isRobotSettingsChanged()) return;
+  if (!validateRobotSettings(showInvalidSettingsField)) return;
+  void submitSettings(settingsDraft());
+}
+
+function showInvalidSetting(input, message, disclosure) {
+  if (disclosure) element(disclosure).open = true;
+  showConnectionMessage(message, 'error');
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+}
+
+function showInvalidSettingsField(input, message, disclosure) {
+  if (disclosure) element(disclosure).open = true;
+  showSettingsMessage(message, 'error');
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+}
+
+async function refreshStatus() {
+  if (refreshButton.disabled) return;
+  busy = 'status';
+  statusMessage.textContent = config.session_connected
+    ? '正在读取机器人状态…'
+    : '正在连接机器人，建连后等待 3 秒再读取…';
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (!staleConnectionMessage && (config.session_connected || !config.can_configure)) {
+      await readStatus(false);
+    }
+  } finally {
+    busy = null;
+    updateControls();
+  }
+}
+
+async function readStatus(automatic) {
+  const id = config.connection_id;
+  const path = automatic
+    ? `/api/status?poll=1&include_plan_id=1&connection_id=${id}`
+    : '/api/status';
+  try {
+    const response = await requestJSON(path);
+    if (!matchesCurrentConnection(response)) return;
+    if (automatic && response.ok && response.skipped) return;
+    if (response.ok !== true || !response.status || config.session_connected !== true) {
+      markFeedbackUnknown(response.message || (config.session_connected ? '读取状态失败。' : '连接已断开。'));
+      return;
+    }
+
+    showStatus(response.status, response.sampled_at);
+  } catch (error) {
+    markFeedbackUnknown(`工作台未能取得刷新结果。 ${error.message}`);
+  }
+}
+
+async function disconnectRobot() {
+  if (disconnectButton.disabled) return;
+  busy = 'disconnect';
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (staleConnectionMessage || !config.session_connected) return;
+    const response = await requestJSON('/api/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_id: config.connection_id }),
+    });
+    if (response.ok === true) {
+      config = response.config;
+      showRegisterWrites();
+      showConnectionMessage('');
+      markFeedbackUnknown('连接已断开。');
+    } else if (matchesCurrentConnection(response)) {
+      statusMessage.textContent = response.message || '断开失败。';
+    }
+  } catch {
+    invalidateConnection('未收到断开结果，请重新加载页面核对当前连接。', false);
+  } finally {
+    busy = null;
+    updateControls();
+  }
+}
+
+async function startRobot(event) {
+  event.preventDefault();
+  if (startButton.disabled || busy !== null) return;
+
+  const routeValue = routeInput.valueAsNumber;
+  if (!/^-?\d+$/.test(routeInput.value) || !Number.isInteger(routeValue) ||
+      routeValue < -2147483648 || routeValue > 2147483647) {
+    showRouteError('请输入 −2147483648 到 2147483647 之间的整数。');
+    routeInput.focus();
+    return;
+  }
+
+  showRouteError('');
+  busy = 'start';
+  showResult('正在发送路由值并执行启动流程…', 'idle');
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (staleConnectionMessage || !config.session_connected || !feedbackCurrent || !confirmation.checked) {
+      showResult('当前反馈未确认，未发送启动请求。', 'rejected');
+      return;
+    }
+    const response = await requestJSON('/api/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        route_value: routeValue,
+        confirmed: confirmation.checked,
+        connection_id: config.connection_id,
+      }),
+    });
+    if (typeof response.ok !== 'boolean') throw new Error('启动结果格式无效。');
+    if (!matchesCurrentConnection(response)) {
+      showResult(response.message || staleConnectionMessage, 'rejected');
+      return;
+    }
+
+    const outcome = response.outcome || (response.ok ? 'started' : 'rejected');
+    const steps = Array.isArray(response.steps) ? response.steps : [];
+    showResult(response.message || '已收到启动操作结果。', outcome, steps, response.register_writes);
+    if (response.status && config.session_connected && outcome !== 'unknown') {
+      showStatus(response.status, response.sampled_at);
+    }
+
+    if (outcome === 'unknown') {
+      unknownOutcome = true;
+      markFeedbackUnknown(response.message || '启动结果未确认。');
+    }
+  } catch {
+    unknownOutcome = true;
+    showResult('未收到启动结果，机器人可能已收到请求。', 'unknown');
+    markFeedbackUnknown('未收到启动结果。');
+  } finally {
+    confirmation.checked = false;
+    busy = null;
+    updateControls();
+  }
+}
+
+async function initialize() {
+  try {
+    const loadedConfig = await requestJSON('/api/config');
+    applyConfig(loadedConfig);
+  } catch (error) {
+    element('mode-tag').dataset.mode = 'error';
+    element('mode-text').textContent = '配置不可用';
+    element('mode-description').textContent = '请确认本地服务已运行，再重新打开页面。';
+    showBlockedReason(error.message || '无法读取启动配置。');
+  }
+}
+
+element('connection-form').addEventListener('submit', connectRobot);
+element('settings-form').addEventListener('submit', saveRobotSettings);
+for (const input of tcpInputs) {
+  input.addEventListener('input', () => {
+    for (const field of tcpInputs) field.removeAttribute('aria-invalid');
+    exclusiveWord.checked = false;
+    confirmation.checked = false;
+    showConnectionMessage('');
+    updateControls();
+  });
+}
+for (const input of settingsInputs) {
+  input.addEventListener('input', () => {
+    for (const field of settingsInputs) field.removeAttribute('aria-invalid');
+    if (input === connectionFields.unit_id || Object.values(ioFields.inputs).includes(input)) {
+      exclusiveWord.checked = false;
+    }
+    confirmation.checked = false;
+    showSettingsMessage('');
+    showRouteRegisterPreview();
+    showControlPreview();
+    updateControls();
+  });
+  input.addEventListener('change', () => {
+    if (config?.session_connected && busy === null && isRobotSettingsChanged()) {
+      saveRobotSettings();
+    }
+  });
+}
+element('start-form').addEventListener('submit', startRobot);
+refreshButton.addEventListener('click', refreshStatus);
+autoRefresh.addEventListener('change', updateControls);
+document.addEventListener('visibilitychange', () => {
+  updateControls();
+  updateAgvControls();
+});
+disconnectButton.addEventListener('click', disconnectRobot);
+confirmation.addEventListener('change', updateControls);
+routeInput.addEventListener('input', () => showRouteError(''));
+
+// ==================== Tabs & AGV (Flexiv AMR SDK) ====================
+
+const tabRobot = element('tab-robot');
+const tabAgv = element('tab-agv');
+const panelRobot = element('panel-robot');
+const panelAgv = element('panel-agv');
+
+function setActiveTab(tab) {
+  activeTab = tab === 'agv' ? 'agv' : 'robot';
+  tabRobot.setAttribute('aria-selected', String(activeTab === 'robot'));
+  tabAgv.setAttribute('aria-selected', String(activeTab === 'agv'));
+  panelRobot.hidden = activeTab !== 'robot';
+  panelAgv.hidden = activeTab !== 'agv';
+  updateControls();
+  updateAgvControls();
+}
+
+tabRobot.addEventListener('click', () => setActiveTab('robot'));
+tabAgv.addEventListener('click', () => setActiveTab('agv'));
+
+const agvConnectButton = element('agv-connect-button');
+const agvSaveStationsButton = element('agv-save-stations-button');
+const agvRefreshButton = element('agv-refresh-button');
+const agvDisconnectButton = element('agv-disconnect-button');
+const agvAutoRefresh = element('agv-auto-refresh');
+const agvStatusMessage = element('agv-status-message');
+const agvSourceInput = element('agv-source-station');
+const agvTargetInput = element('agv-target-stations');
+const agvMaxSpeedInput = element('agv-max-speed');
+const agvAngleInput = element('agv-angle');
+const agvMethodSelect = element('agv-method');
+const agvConfirmed = element('agv-confirmed');
+const agvNavButton = element('agv-nav-button');
+const agvControlButtons = Array.from(document.querySelectorAll('[data-agv-action]'));
+
+const agvConnectionFields = {
+  host: element('agv-ip'),
+  status_port: element('agv-status-port'),
+  control_port: element('agv-control-port'),
+  navigation_port: element('agv-navigation-port'),
+  config_port: element('agv-config-port'),
+  operation_port: element('agv-operation-port'),
+  connect_timeout_ms: element('agv-connect-timeout'),
+  send_timeout_ms: element('agv-send-timeout'),
+  recv_timeout_ms: element('agv-recv-timeout'),
+};
+const agvStationsInput = element('agv-stations');
+const agvPortAndTimeoutKeys = [
+  'status_port',
+  'control_port',
+  'navigation_port',
+  'config_port',
+  'operation_port',
+  'connect_timeout_ms',
+  'send_timeout_ms',
+  'recv_timeout_ms',
+];
+const agvTcpInputs = Object.values(agvConnectionFields);
+
+let agvConfig = null;
+let agvBusy = null;
+let agvStaleMessage = '';
+let agvLastFeedback = null;
+let agvLastFeedbackTime = '';
+let agvFeedbackCurrent = false;
+let agvPollTimer = null;
+let agvPollRequest = null;
+let agvRecentStations = [];
+
+function parseStationText(raw) {
+  return raw
+    .split(/[\s,，;；]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function uniqueStations(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function agvStationsDraft() {
+  return uniqueStations(parseStationText(agvStationsInput.value));
+}
+
+function agvConnectionDraft() {
+  return {
+    host: agvConnectionFields.host.value.trim(),
+    status_port: agvConnectionFields.status_port.valueAsNumber,
+    control_port: agvConnectionFields.control_port.valueAsNumber,
+    navigation_port: agvConnectionFields.navigation_port.valueAsNumber,
+    config_port: agvConnectionFields.config_port.valueAsNumber,
+    operation_port: agvConnectionFields.operation_port.valueAsNumber,
+    connect_timeout_ms: agvConnectionFields.connect_timeout_ms.valueAsNumber,
+    send_timeout_ms: agvConnectionFields.send_timeout_ms.valueAsNumber,
+    recv_timeout_ms: agvConnectionFields.recv_timeout_ms.valueAsNumber,
+    stations: agvStationsDraft(),
+  };
+}
+
+function sameStringArray(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function isAgvStationsChanged() {
+  if (!agvConfig || agvConfig.mode !== 'agv' || agvConfig.can_configure !== true) return false;
+  return !sameStringArray(agvStationsDraft(), agvConfig.stations ?? []);
+}
+
+function showAgvBlockedReason(message) {
+  const field = element('agv-blocked-reason');
+  field.textContent = message;
+  field.hidden = !message;
+}
+
+function showAgvConnectionMessage(message, state = '') {
+  const field = element('agv-connection-message');
+  field.textContent = message;
+  field.dataset.state = state;
+  field.hidden = !message;
+}
+
+function showAgvSettingsMessage(message, state = '') {
+  const field = element('agv-settings-message');
+  field.textContent = message;
+  field.dataset.state = state;
+  field.hidden = !message;
+}
+
+function showAgvTargetError(message) {
+  const field = element('agv-target-error');
+  field.textContent = message;
+  field.hidden = !message;
+  if (message) {
+    agvTargetInput.setAttribute('aria-invalid', 'true');
+  } else {
+    agvTargetInput.removeAttribute('aria-invalid');
+  }
+}
+
+function renderAgvStationChips() {
+  const wrap = element('agv-station-chips-wrap');
+  const container = element('agv-station-chips');
+  const configured = Array.isArray(agvConfig?.stations) ? agvConfig.stations : [];
+  const live = [];
+  if (agvLastFeedback?.pose?.current_station) live.push(agvLastFeedback.pose.current_station);
+  if (agvLastFeedback?.pose?.last_station) live.push(agvLastFeedback.pose.last_station);
+  const all = uniqueStations([...configured, ...agvRecentStations, ...live]);
+  container.replaceChildren();
+  wrap.hidden = all.length === 0;
+  const disabled = agvTargetInput.disabled;
+  for (const station of all) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'station-chip';
+    chip.textContent = station;
+    chip.disabled = disabled;
+    chip.addEventListener('click', () => {
+      agvTargetInput.value = station;
+      showAgvTargetError('');
+      agvTargetInput.focus();
+    });
+    container.append(chip);
+  }
+}
+
+function updateAgvControls() {
+  const sdkOk = agvConfig?.sdk_available === true;
+  const canConfigure = agvConfig?.can_configure === true;
+  const configured = agvConfig?.mode === 'agv';
+  const connected = agvConfig?.session_connected === true;
+  const stationsChanged = isAgvStationsChanged();
+  const locked = Boolean(agvStaleMessage);
+  const editingTcp = canConfigure && sdkOk && !connected && agvBusy === null && !locked;
+  const editingSettings = canConfigure && sdkOk && agvBusy === null && !locked;
+
+  for (const input of agvTcpInputs) input.disabled = !editingTcp;
+  agvConnectButton.disabled = !editingTcp;
+  agvConnectButton.textContent = agvBusy === 'connect' ? '正在连接…' : (connected ? '已连接' : '连接 AGV');
+
+  agvStationsInput.disabled = !editingSettings;
+  agvSaveStationsButton.hidden = !connected;
+  agvSaveStationsButton.disabled = !connected || !editingSettings || !stationsChanged;
+  agvSaveStationsButton.textContent = agvBusy === 'settings' ? '正在保存…' : '保存站点';
+
+  const emergencyActive = agvFeedbackCurrent && agvLastFeedback?.emergency?.active === true;
+  const navAvailable = sdkOk && connected && !locked;
+  const navInputsDisabled = !navAvailable || agvBusy !== null;
+  agvSourceInput.disabled = navInputsDisabled;
+  agvTargetInput.disabled = navInputsDisabled;
+  agvMaxSpeedInput.disabled = navInputsDisabled;
+  agvAngleInput.disabled = navInputsDisabled;
+  agvMethodSelect.disabled = navInputsDisabled;
+  agvConfirmed.disabled = navInputsDisabled || emergencyActive;
+  agvNavButton.disabled = navInputsDisabled || emergencyActive || !agvConfirmed.checked;
+  for (const btn of agvControlButtons) {
+    btn.disabled = !navAvailable || agvBusy !== null;
+  }
+
+  agvRefreshButton.disabled = !sdkOk || !configured || (!connected && canConfigure) ||
+    agvBusy !== null || locked;
+  agvDisconnectButton.hidden = !connected;
+  agvDisconnectButton.disabled = !connected || agvBusy !== null || locked;
+
+  if (agvConfig) {
+    element('agv-mode-tag').dataset.mode = !sdkOk ? 'error' : (connected ? 'robot' : 'disconnected');
+    element('agv-mode-text').textContent = !sdkOk
+      ? 'SDK 未安装'
+      : (connected ? '已连接' : (configured ? '已断开' : '待连接'));
+  }
+  element('agv-nav-button-text').textContent = agvBusy === 'navigate' ? '正在下发…' : '调用站点';
+
+  const block = agvStaleMessage ||
+    (!sdkOk && (agvConfig?.blocked_reason || '未安装 flexiv_amr SDK。')) ||
+    (emergencyActive && 'AGV 急停已触发，解除急停前禁止下发站点导航。') ||
+    (!connected && (canConfigure ? '请先连接 AGV。' : '请先刷新状态建立 AGV 连接。')) ||
+    '';
+  showAgvBlockedReason(block);
+  renderAgvStationChips();
+
+  scheduleAgvPoll(
+    activeTab === 'agv' &&
+    sdkOk &&
+    agvConfig?.supports_status_poll === true &&
+    connected &&
+    !agvStaleMessage &&
+    agvBusy === null &&
+    !document.hidden &&
+    agvAutoRefresh.checked
+  );
+}
+
+function scheduleAgvPoll(enabled) {
+  if (!enabled) {
+    clearTimeout(agvPollTimer);
+    agvPollTimer = null;
+  } else if (agvPollTimer === null && agvPollRequest === null) {
+    agvPollTimer = setTimeout(() => {
+      agvPollTimer = null;
+      if (document.hidden || activeTab !== 'agv') return;
+      agvPollRequest = readAgvStatus(true).finally(() => {
+        agvPollRequest = null;
+        updateAgvControls();
+      });
+    }, 1000);
+  }
+}
+
+function setAgvMetric(id, mainText, state, detailText = '') {
+  const field = element(id);
+  field.textContent = mainText;
+  field.dataset.state = state;
+  if (detailText) {
+    const small = document.createElement('small');
+    small.className = 'signal-source';
+    small.textContent = detailText;
+    field.append(small);
+  }
+}
+
+function renderAgvFeedback() {
+  const status = agvLastFeedback;
+  const historical = status !== null && !agvFeedbackCurrent;
+  const prefix = historical ? '上次 ' : '';
+
+  if (!status) {
+    for (const id of [
+      'agv-status-battery',
+      'agv-status-pose',
+      'agv-status-station',
+      'agv-status-navigation',
+      'agv-status-task',
+      'agv-status-emergency',
+      'agv-status-block',
+      'agv-status-speed',
+      'agv-status-location',
+      'agv-status-info',
+    ]) {
+      setAgvMetric(id, '未知', 'unknown');
+    }
+    element('agv-map').textContent = '—';
+    element('agv-current-station').textContent = '—';
+    element('agv-raw-details').hidden = true;
+    return;
+  }
+
+  const battery = status.battery ?? {};
+  const pct = Number.isFinite(battery.battery_percent) ? battery.battery_percent : 0;
+  const chargeText = battery.charging
+    ? (battery.auto_charge ? '自动充电中' : (battery.manual_charge ? '手动充电中' : '充电中'))
+    : '未充电';
+  const batState = historical ? 'stale' : (battery.charging ? 'positive' : (pct < 20 ? 'negative' : (pct < 40 ? 'attention' : 'positive')));
+  setAgvMetric(
+    'agv-status-battery',
+    `${prefix}${pct.toFixed(1)}% · ${chargeText}`,
+    batState,
+    `${Number(battery.voltage ?? 0).toFixed(2)} V · ${Number(battery.current ?? 0).toFixed(2)} A · ${Number(battery.battery_temp ?? 0).toFixed(1)} °C`,
+  );
+
+  const pose = status.pose ?? {};
+  const confPct = Number.isFinite(pose.confidence) ? `${(pose.confidence * 100).toFixed(1)}%` : '—';
+  setAgvMetric(
+    'agv-status-pose',
+    `${prefix}(${Number(pose.x ?? 0).toFixed(3)}, ${Number(pose.y ?? 0).toFixed(3)}) m`,
+    historical ? 'stale' : 'neutral',
+    `航向 ${Number(pose.angle_deg ?? 0).toFixed(1)}° (${Number(pose.angle ?? 0).toFixed(3)} rad) · 置信度 ${confPct}`,
+  );
+
+  const currentStation = pose.current_station || '无（非站点处）';
+  const lastStation = pose.last_station || '—';
+  setAgvMetric(
+    'agv-status-station',
+    `${prefix}${currentStation}`,
+    historical ? 'stale' : (pose.current_station ? 'positive' : 'neutral'),
+    `上一站点：${lastStation}`,
+  );
+
+  const nav = status.navigation ?? {};
+  const navCode = nav.task_status;
+  const navState = historical ? 'stale'
+    : (navCode === 2 ? 'positive' : (navCode === 3 ? 'attention' : (navCode === 5 ? 'negative' : 'neutral')));
+  const unfinishedCount = Array.isArray(nav.unfinished_path) ? nav.unfinished_path.length : 0;
+  const finishedCount = Array.isArray(nav.finished_path) ? nav.finished_path.length : 0;
+  setAgvMetric(
+    'agv-status-navigation',
+    `${prefix}${nav.task_status_text || '未知'}`,
+    navState,
+    `目标：${nav.target_id || '—'} · 已过 ${finishedCount} / 待过 ${unfinishedCount}`,
+  );
+
+  const task = status.task ?? {};
+  const taskPct = Number(task.percentage ?? 0);
+  const taskDist = Number(task.distance ?? 0);
+  setAgvMetric(
+    'agv-status-task',
+    `${prefix}${taskPct.toFixed(1)}%`,
+    historical ? 'stale' : 'neutral',
+    `距离 ${taskDist.toFixed(2)} m · 最近点 ${task.closest_target || '—'}`,
+  );
+
+  const emc = status.emergency ?? {};
+  const emcTags = [];
+  if (emc.emergency) emcTags.push('物理急停');
+  if (emc.driver_emc) emcTags.push('驱动急停');
+  if (emc.soft_emc) emcTags.push('软急停');
+  setAgvMetric(
+    'agv-status-emergency',
+    `${prefix}${emc.active ? emcTags.join(' / ') : '正常'}`,
+    historical ? 'stale' : (emc.active ? 'negative' : 'positive'),
+    `继电器上电：${emc.electric ? '是' : '否'}`,
+  );
+
+  const blk = status.block ?? {};
+  const blkLabel = blk.blocked ? '已受阻' : (blk.slowed ? '避障减速' : '畅通');
+  const blkState = historical ? 'stale' : (blk.blocked ? 'negative' : (blk.slowed ? 'attention' : 'positive'));
+  const blkDetail = blk.blocked
+    ? `原因：${blk.block_reason_text || '未知'} (传感器 ${blk.block_id})`
+    : '无障碍物阻挡';
+  setAgvMetric('agv-status-block', `${prefix}${blkLabel}`, blkState, blkDetail);
+
+  const speed = status.speed ?? {};
+  setAgvMetric(
+    'agv-status-speed',
+    `${prefix}${speed.is_stop ? '静止' : '行驶中'}`,
+    historical ? 'stale' : (speed.is_stop ? 'neutral' : 'positive'),
+    `vx ${Number(speed.vx ?? 0).toFixed(2)} · vy ${Number(speed.vy ?? 0).toFixed(2)} m/s · w ${Number(speed.w ?? 0).toFixed(2)} rad/s`,
+  );
+
+  setAgvMetric(
+    'agv-status-location',
+    `${prefix}${status.location_status_text || '未知'}`,
+    historical ? 'stale' : (status.location_status === 1 || status.location_status === 3 ? 'positive' : 'attention'),
+    `定位方式码：${pose.localization_method ?? '—'}`,
+  );
+
+  const info = status.info ?? {};
+  const nameLine = [info.amr_name || info.amr_id || '未命名', info.amr_model_name].filter(Boolean).join(' · ');
+  setAgvMetric(
+    'agv-status-info',
+    `${prefix}${nameLine || '—'}`,
+    historical ? 'stale' : 'neutral',
+    `地图：${info.current_map || '—'} · 版本：${info.robokit_version || '—'}`,
+  );
+
+  element('agv-map').textContent = info.current_map || '—';
+  element('agv-current-station').textContent = pose.current_station || '—';
+
+  element('agv-raw-details').hidden = false;
+  element('agv-raw-details').querySelector('summary').textContent = historical
+    ? `上次成功读取的原始状态（JSON） · ${agvLastFeedbackTime}`
+    : '本次读取的原始状态（JSON）';
+  element('agv-raw-json').textContent = JSON.stringify(status, null, 2);
+}
+
+function showAgvStatus(status, sampledAt) {
+  agvLastFeedback = status;
+  agvFeedbackCurrent = Boolean(status);
+  const received = Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
+  agvLastFeedbackTime = status ? received.toLocaleTimeString('zh-CN', { hour12: false }) : '';
+  renderAgvFeedback();
+  agvStatusMessage.dataset.state = status ? 'current' : 'unknown';
+  if (status) agvStatusMessage.textContent = `读取于 ${agvLastFeedbackTime}`;
+  renderAgvStationChips();
+}
+
+function markAgvFeedbackUnknown(reason) {
+  agvFeedbackCurrent = false;
+  agvConfirmed.checked = false;
+  renderAgvFeedback();
+  agvStatusMessage.dataset.state = 'stale';
+  const last = agvLastFeedback ? `上次成功读取于 ${agvLastFeedbackTime}。` : '尚无有效读数。';
+  agvStatusMessage.textContent = `当前 AGV 状态未知。 ${reason} ${last}`;
+}
+
+function showAgvResult(message, state, meta = null) {
+  const field = element('agv-result-message');
+  field.dataset.state = state;
+  field.textContent = message;
+
+  const list = element('agv-result-meta');
+  list.replaceChildren();
+  if (!meta) {
+    list.hidden = true;
+    return;
+  }
+  const rows = [
+    ['导航模式', meta.api_label || '—', false],
+    ['执行路径', `${meta.source_id || '—'} → ${(meta.target_ids || []).join(' → ')}`, false],
+    ['任务 ID', (meta.task_ids || []).join(', ') || '—', true],
+  ];
+  if (Array.isArray(meta.warnings) && meta.warnings.length > 0) {
+    rows.push(['现场提示', meta.warnings.join('；'), true]);
+  }
+  for (const [label, value, full] of rows) {
+    const item = document.createElement('div');
+    if (full) item.className = 'meta-full';
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    item.append(dt, dd);
+    list.append(item);
+  }
+  list.hidden = false;
+}
+
+function invalidateAgvConnection(message, clearHistory = true) {
+  agvStaleMessage = message;
+  if (clearHistory) showAgvStatus(null);
+  markAgvFeedbackUnknown(message);
+  showAgvConnectionMessage(message, 'error');
+}
+
+function matchesCurrentAgvConnection(response) {
+  if (!Number.isInteger(response.connection_id) || response.connection_id === agvConfig.connection_id) {
+    if (typeof response.session_connected === 'boolean') {
+      agvConfig.session_connected = response.session_connected;
+      if (!response.session_connected) {
+        markAgvFeedbackUnknown(response.message || 'AGV 连接已断开。');
+      }
+    }
+    return true;
+  }
+  invalidateAgvConnection('当前 AGV 连接已在其他页面切换，请重新加载页面。');
+  return false;
+}
+
+function applyAgvConfig(nextConfig, { preserveFeedback = false } = {}) {
+  if (!['disconnected', 'agv'].includes(nextConfig.mode) || !Number.isInteger(nextConfig.connection_id)) {
+    throw new Error('AGV 运行配置无效。');
+  }
+  agvConfig = nextConfig;
+  const configured = agvConfig.mode === 'agv';
+  const canConfigure = agvConfig.can_configure === true;
+  agvStaleMessage = '';
+  if (!preserveFeedback) {
+    agvConfirmed.checked = false;
+    showAgvStatus(null);
+    agvStatusMessage.textContent = agvConfig.session_connected || !canConfigure
+      ? '请点击刷新状态'
+      : '请先连接 AGV';
+    showAgvTargetError('');
+    showAgvResult('发送站点调用或导航控制后，这里会显示执行结果。', 'idle');
+  }
+
+  element('agv-endpoint').textContent = agvConfig.endpoint || '—';
+  element('agv-confirmation').hidden = !configured;
+  element('agv-connection-card').hidden = !canConfigure;
+  element('agv-stations-panel').hidden = !canConfigure;
+
+  if (canConfigure) {
+    agvConnectionFields.host.value = agvConfig.host || '';
+    for (const key of agvPortAndTimeoutKeys) {
+      agvConnectionFields[key].value = agvConfig[key];
+    }
+    agvStationsInput.value = Array.isArray(agvConfig.stations)
+      ? agvConfig.stations.join(', ')
+      : '';
+  }
+
+  updateAgvControls();
+}
+
+async function submitAgvConnection(data) {
+  agvBusy = 'connect';
+  agvConfirmed.checked = false;
+  showAgvSettingsMessage('');
+  showAgvConnectionMessage('正在建立 AGV TCP 连接并读取位置、电量等状态…');
+  updateAgvControls();
+
+  try {
+    await agvPollRequest;
+    if (agvStaleMessage) return;
+    showAgvStatus(null);
+    const response = await requestJSON('/api/agv/connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...data, connection_id: agvConfig.connection_id }),
+    });
+    if (response.ok !== true) {
+      if (matchesCurrentAgvConnection(response)) {
+        const reason = response.message || '无法连接 AGV。';
+        markAgvFeedbackUnknown(reason);
+        showAgvConnectionMessage(reason, 'error');
+      }
+      return;
+    }
+
+    applyAgvConfig(response.config);
+    showAgvStatus(response.status, response.sampled_at);
+    element('agv-connection-options').open = false;
+    showAgvConnectionMessage(`已建立 AGV 连接 ${agvConfig.endpoint}（如需更换 IP 或端口请先断开连接）。`, 'connected');
+  } catch {
+    invalidateAgvConnection('未收到 AGV 连接结果，请重新加载页面核对。', true);
+  } finally {
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+async function saveAgvStations(event) {
+  if (event) event.preventDefault();
+  if (!agvConfig?.session_connected || agvBusy !== null || !isAgvStationsChanged()) return;
+
+  agvBusy = 'settings';
+  showAgvSettingsMessage('正在保存常用站点…');
+  updateAgvControls();
+  try {
+    await agvPollRequest;
+    if (agvStaleMessage) return;
+    const response = await requestJSON('/api/agv/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stations: agvStationsDraft(),
+        connection_id: agvConfig.connection_id,
+      }),
+    });
+    if (response.ok !== true) {
+      if (matchesCurrentAgvConnection(response)) {
+        showAgvSettingsMessage(response.message || '保存站点失败。', 'error');
+      }
+      return;
+    }
+    applyAgvConfig(response.config, { preserveFeedback: true });
+    showAgvSettingsMessage('常用站点已更新（AGV 连接保持不断）。', 'connected');
+  } catch {
+    invalidateAgvConnection('未收到站点保存结果，请重新加载页面核对。', false);
+  } finally {
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+function connectAgv(event) {
+  event.preventDefault();
+  if (agvConnectButton.disabled || agvBusy !== null) return;
+
+  const draft = agvConnectionDraft();
+  const octets = draft.host.split('.');
+  if (octets.length !== 4 || octets.some((part) => !/^(?:0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255)) {
+    showAgvInvalidSetting(agvConnectionFields.host, '请输入有效的 AGV IPv4 地址。');
+    return;
+  }
+  for (const key of agvPortAndTimeoutKeys) {
+    const input = agvConnectionFields[key];
+    if (!input.validity.valid) {
+      const label = input.labels[0].textContent;
+      showAgvInvalidSetting(input, `${label}必须是 ${input.min}–${input.max} 范围内的整数。`, 'agv-connection-options');
+      return;
+    }
+  }
+  void submitAgvConnection(draft);
+}
+
+function showAgvInvalidSetting(input, message, disclosure) {
+  if (disclosure) element(disclosure).open = true;
+  showAgvConnectionMessage(message, 'error');
+  input.setAttribute('aria-invalid', 'true');
+  input.focus();
+}
+
+async function refreshAgvStatus() {
+  if (agvRefreshButton.disabled) return;
+  agvBusy = 'status';
+  agvStatusMessage.textContent = agvConfig.session_connected
+    ? '正在读取测试车辆状态…'
+    : '正在连接测试车辆并读取状态…';
+  updateAgvControls();
+
+  try {
+    await agvPollRequest;
+    if (!agvStaleMessage && (agvConfig.session_connected || !agvConfig.can_configure)) {
+      await readAgvStatus(false);
+    }
+  } finally {
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+async function readAgvStatus(automatic) {
+  const id = agvConfig.connection_id;
+  const path = automatic
+    ? `/api/agv/status?poll=1&connection_id=${id}`
+    : '/api/agv/status';
+  try {
+    const response = await requestJSON(path);
+    if (!matchesCurrentAgvConnection(response)) return;
+    if (automatic && response.ok && response.skipped) return;
+    if (response.ok !== true || !response.status || agvConfig.session_connected !== true) {
+      markAgvFeedbackUnknown(response.message || (agvConfig.session_connected ? '读取 AGV 状态失败。' : 'AGV 连接已断开。'));
+      return;
+    }
+    showAgvStatus(response.status, response.sampled_at);
+  } catch (error) {
+    markAgvFeedbackUnknown(`工作台未能取得 AGV 刷新结果。 ${error.message}`);
+  }
+}
+
+async function disconnectAgv() {
+  if (agvDisconnectButton.disabled) return;
+  agvBusy = 'disconnect';
+  updateAgvControls();
+
+  try {
+    await agvPollRequest;
+    if (agvStaleMessage || !agvConfig.session_connected) return;
+    const response = await requestJSON('/api/agv/disconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_id: agvConfig.connection_id }),
+    });
+    if (response.ok === true) {
+      agvConfig = response.config;
+      showAgvConnectionMessage('');
+      markAgvFeedbackUnknown('AGV 连接已断开。');
+    } else if (matchesCurrentAgvConnection(response)) {
+      agvStatusMessage.textContent = response.message || 'AGV 断开失败。';
+    }
+  } catch {
+    invalidateAgvConnection('未收到 AGV 断开结果，请重新加载页面核对。', false);
+  } finally {
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+async function navigateAgv(event) {
+  event.preventDefault();
+  if (agvNavButton.disabled || agvBusy !== null) return;
+
+  const targetIds = parseStationText(agvTargetInput.value);
+  if (targetIds.length === 0) {
+    showAgvTargetError('请填写至少一个目标站点 ID（例如 LM2）。');
+    agvTargetInput.focus();
+    return;
+  }
+  if (targetIds.length > 16) {
+    showAgvTargetError('单次路径最多支持 16 个目标站点。');
+    agvTargetInput.focus();
+    return;
+  }
+
+  const payload = {
+    connection_id: agvConfig.connection_id,
+    confirmed: agvConfirmed.checked,
+    target_ids: targetIds,
+  };
+  const sourceId = agvSourceInput.value.trim();
+  if (sourceId) payload.source_id = sourceId;
+  if (agvMaxSpeedInput.value !== '' || agvMaxSpeedInput.validity.badInput) {
+    if (!agvMaxSpeedInput.validity.valid) {
+      element('agv-nav-options').open = true;
+      showAgvTargetError('最大线速度必须在 0.05–3.0 m/s 之间。');
+      agvMaxSpeedInput.focus();
+      return;
+    }
+    payload.max_speed = agvMaxSpeedInput.valueAsNumber;
+  }
+  if (agvAngleInput.value !== '' || agvAngleInput.validity.badInput) {
+    if (!agvAngleInput.validity.valid) {
+      element('agv-nav-options').open = true;
+      showAgvTargetError('目标朝向角必须在 −6.28 至 6.28 rad 之间。');
+      agvAngleInput.focus();
+      return;
+    }
+    payload.angle = agvAngleInput.valueAsNumber;
+  }
+  if (agvMethodSelect.value) {
+    payload.method = agvMethodSelect.value;
+  }
+
+  showAgvTargetError('');
+  agvBusy = 'navigate';
+  showAgvResult('正在检查 AGV 安全状态并下发站点导航指令…', 'idle');
+  updateAgvControls();
+
+  try {
+    await agvPollRequest;
+    if (agvStaleMessage || !agvConfig.session_connected || !agvConfirmed.checked) {
+      showAgvResult('当前状态未确认，未发送导航指令。', 'rejected');
+      return;
+    }
+    const response = await requestJSON('/api/agv/navigate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!matchesCurrentAgvConnection(response)) {
+      showAgvResult(response.message || agvStaleMessage, 'rejected');
+      return;
+    }
+    if (response.ok !== true) {
+      showAgvResult(response.message || '站点导航指令被拒绝。', 'rejected');
+      return;
+    }
+
+    agvRecentStations = uniqueStations([...targetIds, ...agvRecentStations]).slice(0, 12);
+    showAgvResult(response.message || '已下发站点导航指令。', 'started', response);
+    if (response.status && agvConfig.session_connected) {
+      showAgvStatus(response.status, response.sampled_at);
+    }
+  } catch {
+    showAgvResult('未收到 AGV 导航结果，请核对车辆实际状态。', 'unknown');
+    markAgvFeedbackUnknown('未收到 AGV 导航结果。');
+  } finally {
+    agvConfirmed.checked = false;
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+async function sendAgvControl(action) {
+  if (agvBusy !== null || !agvConfig?.session_connected) return;
+  agvBusy = 'control';
+  updateAgvControls();
+
+  try {
+    await agvPollRequest;
+    if (agvStaleMessage || !agvConfig.session_connected) return;
+    const response = await requestJSON('/api/agv/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_id: agvConfig.connection_id, action }),
+    });
+    if (!matchesCurrentAgvConnection(response)) {
+      showAgvResult(response.message || agvStaleMessage, 'rejected');
+      return;
+    }
+    showAgvResult(
+      response.message || (response.ok ? '指令已执行。' : '指令执行失败。'),
+      response.ok ? 'started' : 'rejected',
+    );
+    if (response.status && agvConfig.session_connected) {
+      showAgvStatus(response.status, response.sampled_at);
+    }
+  } catch {
+    showAgvResult('未收到 AGV 控制响应，请核对车辆状态。', 'unknown');
+    markAgvFeedbackUnknown('未收到 AGV 控制响应。');
+  } finally {
+    agvBusy = null;
+    updateAgvControls();
+  }
+}
+
+async function initializeAgv() {
+  try {
+    const loadedConfig = await requestJSON('/api/agv/config');
+    applyAgvConfig(loadedConfig);
+    if (loadedConfig.mode === 'agv' && config?.mode === 'disconnected') {
+      setActiveTab('agv');
+    }
+  } catch (error) {
+    element('agv-mode-tag').dataset.mode = 'error';
+    element('agv-mode-text').textContent = '配置不可用';
+    showAgvBlockedReason(error.message || '无法读取 AGV 配置。');
+  }
+}
+
+element('agv-connection-form').addEventListener('submit', connectAgv);
+element('agv-settings-form').addEventListener('submit', saveAgvStations);
+for (const input of agvTcpInputs) {
+  input.addEventListener('input', () => {
+    for (const field of agvTcpInputs) field.removeAttribute('aria-invalid');
+    agvConfirmed.checked = false;
+    showAgvConnectionMessage('');
+    updateAgvControls();
+  });
+}
+agvStationsInput.addEventListener('input', () => {
+  showAgvSettingsMessage('');
+  updateAgvControls();
+});
+agvStationsInput.addEventListener('change', () => {
+  if (agvConfig?.session_connected && agvBusy === null && isAgvStationsChanged()) {
+    void saveAgvStations();
+  }
+});
+element('agv-nav-form').addEventListener('submit', navigateAgv);
+agvRefreshButton.addEventListener('click', refreshAgvStatus);
+agvDisconnectButton.addEventListener('click', disconnectAgv);
+agvAutoRefresh.addEventListener('change', updateAgvControls);
+agvConfirmed.addEventListener('change', updateAgvControls);
+agvTargetInput.addEventListener('input', () => showAgvTargetError(''));
+for (const btn of agvControlButtons) {
+  btn.addEventListener('click', () => void sendAgvControl(btn.dataset.agvAction));
+}
+
+initialize().finally(() => initializeAgv());

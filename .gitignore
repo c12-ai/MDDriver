@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.agents/
+robot.local.toml
+agv.local.toml
+*.pdf
+wheels/

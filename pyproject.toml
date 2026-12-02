@@ -1,0 +1,6 @@
+[project]
+name = "mddriver"
+version = "0.1.0"
+description = "Flexiv Modbus TCP & AMR startup console"
+requires-python = ">=3.11"
+dependencies = ["pymodbus==3.11.4"]

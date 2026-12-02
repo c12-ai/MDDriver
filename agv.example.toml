@@ -1,0 +1,11 @@
+# Flexiv AMR SDK (SEER) AGV 连接示例，按现场测试车辆实际 IP 与站点修改。
+host = "192.168.1.110"
+status_port = 19204
+control_port = 19205
+navigation_port = 19206
+config_port = 19207
+operation_port = 19210
+connect_timeout_ms = 3000
+send_timeout_ms = 3000
+recv_timeout_ms = 3000
+stations = ["LM1", "LM2", "AP1"]

@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>机器人与 AGV 控制 · MDDriver</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <div class="identity">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>MDDriver</span>
+      </div>
+      <span class="protocol">Flexiv <span aria-hidden="true">/</span> Modbus TCP &amp; AMR SDK</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <nav class="workspace-tabs" role="tablist" aria-label="控制面板切换">
+      <button id="tab-robot" class="tab-button" type="button" role="tab" aria-selected="true" aria-controls="panel-robot">机械臂启动（Modbus TCP）</button>
+      <button id="tab-agv" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="panel-agv">AGV 站点控制（Flexiv AMR）</button>
+    </nav>
+
+    <div id="panel-robot" role="tabpanel" aria-labelledby="tab-robot">
+    <div class="page-heading">
+      <div>
+        <h1>机器人启动控制</h1>
+        <p>发送路由值并启动配置中指定的机器人任务。</p>
+      </div>
+      <span class="mode-tag" id="mode-tag" data-mode="loading"><span class="dot" aria-hidden="true"></span><span id="mode-text">正在读取配置</span></span>
+    </div>
+
+    <div class="workspace">
+      <div class="operator">
+        <section class="card connection-card" id="connection-card" aria-labelledby="connection-title" hidden>
+          <div class="section-heading">
+            <h2 id="connection-title">连接机器人（TCP）</h2>
+            <p>仅维护 Modbus TCP 会话（IP 与端口）。已连接时 IP 和端口锁定，更换请先断开连接。</p>
+          </div>
+          <form id="connection-form" novalidate>
+            <div class="connection-row connection-row-tcp">
+              <div class="field">
+                <label for="robot-ip">机器人 IP</label>
+                <input id="robot-ip" name="host" type="text" inputmode="decimal" placeholder="192.168.2.100" maxlength="15" required autocomplete="off" spellcheck="false" aria-describedby="connection-message" disabled>
+              </div>
+              <div class="field port-field">
+                <label for="robot-port">端口</label>
+                <input id="robot-port" name="port" type="number" value="502" min="1" max="65535" step="1" required disabled>
+              </div>
+              <button class="button connect-button" id="connect-button" type="submit" disabled>连接机器人</button>
+            </div>
+            <p class="connection-message" id="connection-message" role="status" hidden></p>
+          </form>
+        </section>
+
+        <section class="card connection-card" id="settings-card" aria-labelledby="settings-title" hidden>
+          <div class="section-heading">
+            <h2 id="settings-title">运行参数设置</h2>
+            <p>除 IP 和端口外，以下参数在保持 TCP 连接状态下可随时修改并立即生效，无需重新连接。</p>
+          </div>
+          <form id="settings-form" novalidate>
+            <div class="option-fields settings-grid">
+              <div class="field">
+                <label for="robot-plan">方案 ID</label>
+                <input id="robot-plan" name="plan_id" type="number" value="1" min="1" max="2147483647" step="1" required disabled>
+              </div>
+              <div class="field">
+                <label for="robot-route-index">路由变量编号（2–15）</label>
+                <input id="robot-route-index" name="route_index" type="number" value="3" min="2" max="15" step="1" required disabled>
+              </div>
+              <div class="field">
+                <label for="robot-unit">站号（Unit ID）</label>
+                <input id="robot-unit" name="unit_id" type="number" value="1" min="1" max="255" step="1" required disabled>
+              </div>
+            </div>
+            <p class="field-help" id="route-preview"></p>
+            <details class="connection-options" id="io-options">
+              <summary>远程 IO 位号</summary>
+              <p class="field-help io-help">按 Elements 远程模式填写 0–255。每组位号需各不相同。控制字写 HR 4–19，反馈读 HR 202–217。</p>
+              <div class="io-directions">
+                <fieldset class="io-fields">
+                  <legend>控制输入（mTBitIn）</legend>
+                  <div class="field"><label for="io-clear-error">清除错误</label><input id="io-clear-error" type="number" min="0" max="255" step="1" disabled></div>
+                  <div class="field"><label for="io-start">启动</label><input id="io-start" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-allow-move">允许运动</label><input id="io-allow-move" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-validate">确认方案</label><input id="io-validate" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-motor-on">电机使能</label><input id="io-motor-on" type="number" min="0" max="255" step="1" required disabled></div>
+                </fieldset>
+                <fieldset class="io-fields">
+                  <legend>状态反馈（mTBitOut）</legend>
+                  <div class="field"><label for="io-safety-ok">急停反馈</label><input id="io-safety-ok" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-remote">远程模式</label><input id="io-remote" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-request">程序请求</label><input id="io-request" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-running">运行</label><input id="io-running" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-paused">暂停</label><input id="io-paused" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-fault">故障</label><input id="io-fault" type="number" min="0" max="255" step="1" required disabled></div>
+                  <div class="field"><label for="io-motor">电机已使能</label><input id="io-motor" type="number" min="0" max="255" step="1" required disabled></div>
+                </fieldset>
+              </div>
+            </details>
+            <label class="confirmation">
+              <input id="exclusive-control-word" name="exclusive_control_word" type="checkbox" autocomplete="off" disabled>
+              <span>启用启动控制。我确认下列控制字由工作台独占，字内其他位均可写 0。</span>
+            </label>
+            <p class="field-help io-help" id="control-inputs-preview"></p>
+            <div class="settings-actions">
+              <button class="button refresh-button" id="save-settings-button" type="submit" disabled>应用参数</button>
+              <p class="connection-message settings-message" id="settings-message" role="status" hidden></p>
+            </div>
+          </form>
+        </section>
+
+        <section class="card start-card" aria-labelledby="start-title">
+          <div class="section-heading">
+            <h2 id="start-title">启动任务</h2>
+            <p id="mode-description">正在读取连接配置。</p>
+          </div>
+
+          <dl class="configuration" aria-label="启动配置">
+            <div><dt>当前目标</dt><dd id="endpoint">—</dd></div>
+            <div><dt>方案 ID</dt><dd id="plan-id">—</dd></div>
+            <div><dt>路由寄存器</dt><dd id="route-address">—</dd><dd class="secondary" id="route-index" hidden></dd></div>
+          </dl>
+
+          <form id="start-form" novalidate>
+            <div class="field">
+              <label for="route-value">路由值</label>
+              <p class="field-help" id="route-help">填写用于机器人任务分支判断的整数。</p>
+              <input id="route-value" name="route_value" type="number" min="-2147483648" max="2147483647" step="1" required autocomplete="off" aria-describedby="route-help route-error" disabled>
+              <p class="field-error" id="route-error" role="alert" hidden></p>
+            </div>
+            <label class="confirmation" id="confirmation" hidden>
+              <input id="confirmed" type="checkbox">
+              <span id="confirmation-text">我已核对现场，确认执行清错、电机使能、方案确认、允许运动和启动。</span>
+            </label>
+            <div class="form-actions">
+              <button id="start-button" class="button start-button" type="submit" disabled><span class="play-icon" aria-hidden="true"></span><span id="start-button-text">启动机器人</span></button>
+              <p id="blocked-reason" class="blocked-reason" role="status" hidden></p>
+            </div>
+          </form>
+        </section>
+
+        <section class="card results-card" aria-labelledby="result-title">
+          <div class="section-heading"><h2 id="result-title">执行结果</h2></div>
+          <p id="result-message" class="result-message" data-state="idle" role="status" aria-live="polite">发起启动后，这里会显示执行步骤和结果。</p>
+          <ol id="result-steps" class="result-steps" hidden></ol>
+          <div id="register-write-log" hidden>
+            <table class="register-table" aria-describedby="register-write-note">
+              <caption>本次启动的保持寄存器写入记录（FC10）</caption>
+              <thead><tr><th scope="col">经过时间（ms）</th><th scope="col">HR 地址</th><th scope="col">写入字（十六进制）</th><th scope="col">写应答</th></tr></thead>
+              <tbody id="register-write-rows"></tbody>
+            </table>
+            <p class="field-help" id="register-write-note">写应答核对起始地址和字数。实际输入见 Elements，执行状态见机器人反馈。</p>
+          </div>
+        </section>
+      </div>
+
+      <section class="card status-card" aria-labelledby="status-title">
+        <div class="status-header">
+          <div class="section-heading">
+            <h2 id="status-title">机器人状态</h2>
+            <p id="status-message" role="status">等待读取</p>
+          </div>
+          <div class="status-actions">
+            <button id="refresh-button" class="button refresh-button" type="button" disabled><span class="refresh-icon" aria-hidden="true">↻</span>刷新状态</button>
+            <button id="disconnect-button" class="button refresh-button" type="button" hidden disabled>断开连接</button>
+          </div>
+        </div>
+
+        <label class="confirmation" id="auto-refresh-option" hidden>
+          <input id="auto-refresh" type="checkbox" autocomplete="off" checked>
+          <span>自动刷新（间隔 1 秒）</span>
+        </label>
+        <p class="field-help">状态采样 · FC03 一次读取 HR 202–219，含全部 BitOut 和工程 ID（IntOut0）。</p>
+
+        <dl class="status-grid" aria-label="机器人状态反馈">
+          <div><dt>远程模式</dt><dd id="status-remote" data-state="unknown">—</dd></div>
+          <div><dt>急停反馈</dt><dd id="status-safety_ok" data-state="unknown">—</dd></div>
+          <div><dt>电机</dt><dd id="status-motor" data-state="unknown">—</dd></div>
+          <div><dt>程序请求</dt><dd id="status-request" data-state="unknown">—</dd></div>
+          <div><dt>运行</dt><dd id="status-running" data-state="unknown">—</dd></div>
+          <div><dt>暂停</dt><dd id="status-paused" data-state="unknown">—</dd></div>
+          <div><dt>故障</dt><dd id="status-fault" data-state="unknown">—</dd></div>
+          <div><dt>工程 ID 状态（IntOut0）</dt><dd id="status-plan_id" data-state="unknown">—</dd></div>
+        </dl>
+        <details id="register-details" class="connection-options" hidden>
+          <summary>本次读取的原始反馈</summary>
+          <pre id="register-values"></pre>
+        </details>
+        <details class="connection-options" id="register-map">
+          <summary>Modbus TCP IO v2.0.0 保持寄存器地址表</summary>
+          <table class="register-table">
+            <caption>十进制零基地址，每字 16 位（New GPIO Protocol v2.0）</caption>
+            <thead><tr><th scope="col">数据</th><th scope="col">读 FC03（T→O）</th><th scope="col">写 FC10（O→T）</th></tr></thead>
+            <tbody>
+              <tr><td>头部（序列号 / 版本 / 错误码 / GPIO / 安全板）</td><td>0–13</td><td>—</td></tr>
+              <tr><td>保留（Reserved0）</td><td>14–17</td><td>—</td></tr>
+              <tr><td>臂 1（关节 / TCP 位姿 / 速度 / 力与力矩 / 合力）</td><td>18–97</td><td>—</td></tr>
+              <tr><td>外部轴位置 / 保留（Reserved1）</td><td>98–109 / 110–121</td><td>—</td></tr>
+              <tr><td>臂 2（同臂 1 布局）</td><td>122–201</td><td>—</td></tr>
+              <tr><td>BubDO 输出 / 输出掩码</td><td>—</td><td>0–1 / 2–3（线圈 0–63）</td></tr>
+              <tr><td>Bit（256 路）</td><td>202–217（FC01 线圈 0–255）</td><td>4–19（FC05/0F 线圈 64–319）</td></tr>
+              <tr><td>Int（16 个，int32）</td><td>218–249</td><td>20–51</td></tr>
+              <tr><td>Float（32 个，float）</td><td>250–313</td><td>52–115</td></tr>
+              <tr><td>保留（Reserved）</td><td>314–569</td><td>116–371</td></tr>
+            </tbody>
+          </table>
+        </details>
+      </section>
+    </div>
+    </div>
+
+    <div id="panel-agv" role="tabpanel" aria-labelledby="tab-agv" hidden>
+      <div class="page-heading">
+        <div>
+          <h1>AGV 站点控制与状态</h1>
+          <p>通过 Flexiv AMR SDK（SEER）调用站点导航，并实时查看测试车辆的位置、电量、避障与任务状态。</p>
+        </div>
+        <span class="mode-tag" id="agv-mode-tag" data-mode="loading"><span class="dot" aria-hidden="true"></span><span id="agv-mode-text">正在读取配置</span></span>
+      </div>
+
+      <div class="workspace">
+        <div class="operator">
+          <section class="card connection-card" id="agv-connection-card" aria-labelledby="agv-connection-title" hidden>
+            <div class="section-heading">
+              <h2 id="agv-connection-title">连接 AGV（TCP）</h2>
+              <p>仅维护底盘 TCP 会话（IP 与服务端口）。已连接时 IP 和端口锁定，更换请先断开连接。</p>
+            </div>
+            <form id="agv-connection-form" novalidate>
+              <div class="connection-row">
+                <div class="field">
+                  <label for="agv-ip">AGV IP</label>
+                  <input id="agv-ip" name="host" type="text" inputmode="decimal" placeholder="192.168.192.5" maxlength="15" required autocomplete="off" spellcheck="false" aria-describedby="agv-connection-message" disabled>
+                </div>
+                <button class="button connect-button" id="agv-connect-button" type="submit" disabled>连接 AGV</button>
+              </div>
+              <p class="connection-message" id="agv-connection-message" role="status" hidden></p>
+              <details class="connection-options" id="agv-connection-options">
+                <summary>服务端口与超时（默认 19204–19210）</summary>
+                <div class="option-fields">
+                  <div class="field">
+                    <label for="agv-status-port">状态端口</label>
+                    <input id="agv-status-port" name="status_port" type="number" value="19204" min="1" max="65535" step="1" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-control-port">控制端口</label>
+                    <input id="agv-control-port" name="control_port" type="number" value="19205" min="1" max="65535" step="1" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-navigation-port">导航端口</label>
+                    <input id="agv-navigation-port" name="navigation_port" type="number" value="19206" min="1" max="65535" step="1" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-config-port">配置端口</label>
+                    <input id="agv-config-port" name="config_port" type="number" value="19207" min="1" max="65535" step="1" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-operation-port">操作端口</label>
+                    <input id="agv-operation-port" name="operation_port" type="number" value="19210" min="1" max="65535" step="1" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-connect-timeout">连接超时（ms）</label>
+                    <input id="agv-connect-timeout" name="connect_timeout_ms" type="number" value="3000" min="200" max="30000" step="100" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-send-timeout">发送超时（ms）</label>
+                    <input id="agv-send-timeout" name="send_timeout_ms" type="number" value="3000" min="200" max="30000" step="100" required disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-recv-timeout">接收超时（ms）</label>
+                    <input id="agv-recv-timeout" name="recv_timeout_ms" type="number" value="3000" min="200" max="30000" step="100" required disabled>
+                  </div>
+                </div>
+              </details>
+            </form>
+          </section>
+
+          <section class="card start-card" aria-labelledby="agv-nav-title">
+            <div class="section-heading">
+              <h2 id="agv-nav-title">AGV 站点调用</h2>
+              <p id="agv-mode-description">连接测试车辆后，可发送单站点（API 3051）或多段路径（API 3066）导航指令，常用站点可随时修改。</p>
+            </div>
+
+            <dl class="configuration" aria-label="AGV 当前摘要">
+              <div><dt>当前车辆</dt><dd id="agv-endpoint">—</dd></div>
+              <div><dt>当前地图</dt><dd id="agv-map">—</dd></div>
+              <div><dt>当前站点</dt><dd id="agv-current-station">—</dd></div>
+            </dl>
+
+            <div class="station-chips-wrap" id="agv-station-chips-wrap" hidden>
+              <span class="field-help">快捷站点（点击填入目标站点）：</span>
+              <div class="station-chips" id="agv-station-chips"></div>
+            </div>
+
+            <details class="connection-options agv-stations-panel" id="agv-stations-panel" hidden>
+              <summary>管理常用测试站点（不中断连接）</summary>
+              <form id="agv-settings-form" novalidate>
+                <div class="connection-row agv-stations-row">
+                  <div class="field">
+                    <label for="agv-stations">常用测试站点（逗号分隔）</label>
+                    <input id="agv-stations" name="stations" type="text" placeholder="LM1, LM2, AP1" autocomplete="off" spellcheck="false" disabled>
+                  </div>
+                  <button class="button refresh-button" id="agv-save-stations-button" type="submit" disabled>保存站点</button>
+                </div>
+                <p class="connection-message" id="agv-settings-message" role="status" hidden></p>
+              </form>
+            </details>
+
+            <form id="agv-nav-form" novalidate>
+              <div class="agv-nav-inputs">
+                <div class="field">
+                  <label for="agv-source-station">起始站点（可选）</label>
+                  <p class="field-help">留空自动使用车辆当前站点，无当前站点时使用 SELF_POSITION。</p>
+                  <input id="agv-source-station" name="source_id" type="text" placeholder="自动" maxlength="64" autocomplete="off" spellcheck="false" disabled>
+                </div>
+                <div class="field">
+                  <label for="agv-target-stations">目标站点 ID</label>
+                  <p class="field-help">单站点调用固定路径（API 3051）；多个直连站点用逗号分隔调用指定路径（API 3066）。</p>
+                  <input id="agv-target-stations" name="target_ids" type="text" placeholder="例如 LM2 或 LM2, LM3" required autocomplete="off" spellcheck="false" aria-describedby="agv-target-error" disabled>
+                  <p class="field-error" id="agv-target-error" role="alert" hidden></p>
+                </div>
+              </div>
+
+              <details class="connection-options" id="agv-nav-options">
+                <summary>高级导航参数（可选）</summary>
+                <div class="option-fields agv-nav-option-fields">
+                  <div class="field">
+                    <label for="agv-max-speed">最大线速度（m/s）</label>
+                    <input id="agv-max-speed" name="max_speed" type="number" min="0.05" max="3.0" step="0.05" placeholder="车辆默认" disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-angle">目标朝向角（rad）</label>
+                    <input id="agv-angle" name="angle" type="number" min="-6.28" max="6.28" step="0.01" placeholder="站点默认" disabled>
+                  </div>
+                  <div class="field">
+                    <label for="agv-method">行驶方向</label>
+                    <select id="agv-method" name="method" disabled>
+                      <option value="">车辆默认</option>
+                      <option value="forward">前进（forward）</option>
+                      <option value="backward">后退（backward）</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+
+              <label class="confirmation" id="agv-confirmation" hidden>
+                <input id="agv-confirmed" type="checkbox" disabled>
+                <span>我已核对 AGV 周边环境与急停可用，确认发送站点导航指令。</span>
+              </label>
+
+              <div class="form-actions">
+                <div class="agv-action-row">
+                  <button id="agv-nav-button" class="button start-button" type="submit" disabled><span class="play-icon" aria-hidden="true"></span><span id="agv-nav-button-text">调用站点</span></button>
+                  <button id="agv-pause-button" class="button refresh-button" type="button" data-agv-action="pause" disabled>暂停导航</button>
+                  <button id="agv-resume-button" class="button refresh-button" type="button" data-agv-action="resume" disabled>恢复导航</button>
+                  <button id="agv-cancel-button" class="button refresh-button danger-button" type="button" data-agv-action="cancel" disabled>取消导航</button>
+                  <button id="agv-clear-error-button" class="button refresh-button" type="button" data-agv-action="clear_errors" disabled>清除错误</button>
+                </div>
+                <p id="agv-blocked-reason" class="blocked-reason" role="status" hidden></p>
+              </div>
+            </form>
+          </section>
+
+          <section class="card results-card" aria-labelledby="agv-result-title">
+            <div class="section-heading"><h2 id="agv-result-title">调用结果</h2></div>
+            <p id="agv-result-message" class="result-message" data-state="idle" role="status" aria-live="polite">发送站点调用或导航控制后，这里会显示执行结果。</p>
+            <dl id="agv-result-meta" class="agv-result-meta" hidden></dl>
+          </section>
+        </div>
+
+        <section class="card status-card" aria-labelledby="agv-status-title">
+          <div class="status-header">
+            <div class="section-heading">
+              <h2 id="agv-status-title">测试车辆状态</h2>
+              <p id="agv-status-message" role="status">等待读取</p>
+            </div>
+            <div class="status-actions">
+              <button id="agv-refresh-button" class="button refresh-button" type="button" disabled><span class="refresh-icon" aria-hidden="true">↻</span>刷新状态</button>
+              <button id="agv-disconnect-button" class="button refresh-button" type="button" hidden disabled>断开连接</button>
+            </div>
+          </div>
+
+          <label class="confirmation" id="agv-auto-refresh-option">
+            <input id="agv-auto-refresh" type="checkbox" autocomplete="off" checked>
+            <span>自动刷新（间隔 1 秒）</span>
+          </label>
+          <p class="field-help">状态采样 · 位置（1004）、电量（1007）、急停（1012）、避障（1006）、导航与任务进度（1020 / 1110）。</p>
+
+          <dl class="status-grid" aria-label="AGV 车辆状态">
+            <div><dt>电量与充电</dt><dd id="agv-status-battery" data-state="unknown">—</dd></div>
+            <div><dt>车辆位置（X / Y / 航向）</dt><dd id="agv-status-pose" data-state="unknown">—</dd></div>
+            <div><dt>当前 / 上一站点</dt><dd id="agv-status-station" data-state="unknown">—</dd></div>
+            <div><dt>导航状态</dt><dd id="agv-status-navigation" data-state="unknown">—</dd></div>
+            <div><dt>任务进度</dt><dd id="agv-status-task" data-state="unknown">—</dd></div>
+            <div><dt>急停状态</dt><dd id="agv-status-emergency" data-state="unknown">—</dd></div>
+            <div><dt>避障状态</dt><dd id="agv-status-block" data-state="unknown">—</dd></div>
+            <div><dt>运行速度</dt><dd id="agv-status-speed" data-state="unknown">—</dd></div>
+            <div><dt>定位状态</dt><dd id="agv-status-location" data-state="unknown">—</dd></div>
+            <div><dt>车辆信息</dt><dd id="agv-status-info" data-state="unknown">—</dd></div>
+          </dl>
+
+          <details id="agv-raw-details" class="connection-options" hidden>
+            <summary>本次读取的原始状态（JSON）</summary>
+            <pre id="agv-raw-json"></pre>
+          </details>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

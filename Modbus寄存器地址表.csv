@@ -1,0 +1,943 @@
+﻿主站操作,功能码,零基地址（十进制）,零基地址（十六进制）,手册数据区,变量或分量,16 位寄存器用途
+读,0x03,0,0x0000,Header,"Robot serial number (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,1,0x0001,Header,"Robot serial number (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,2,0x0002,Header,"Controller serial number (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,3,0x0003,Header,"Controller serial number (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,4,0x0004,Header,"SW version (uint16, 1 reg)",单字（16 位）
+读,0x03,5,0x0005,Header,"AD version (uint16, 1 reg)",单字（16 位）
+读,0x03,6,0x0006,Header,"Last error code (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,7,0x0007,Header,"Last error code (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,8,0x0008,Header,"GPIO input (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,9,0x0009,Header,"GPIO input (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,10,0x000A,Header,"GPIO output (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,11,0x000B,Header,"GPIO output (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,12,0x000C,Header,"Safety board input (uint32, 2 regs)",第 1 字（低地址）
+读,0x03,13,0x000D,Header,"Safety board input (uint32, 2 regs)",第 2 字（高地址）
+读,0x03,14,0x000E,Header,"Reserved0 (8 bytes, 4 regs)",保留（第 1/4 字）
+读,0x03,15,0x000F,Header,"Reserved0 (8 bytes, 4 regs)",保留（第 2/4 字）
+读,0x03,16,0x0010,Header,"Reserved0 (8 bytes, 4 regs)",保留（第 3/4 字）
+读,0x03,17,0x0011,Header,"Reserved0 (8 bytes, 4 regs)",保留（第 4/4 字）
+读,0x03,18,0x0012,Arm 1 Data,Arm 1 Joint 1 position (float) [deg],第 1 字（低地址）
+读,0x03,19,0x0013,Arm 1 Data,Arm 1 Joint 1 position (float) [deg],第 2 字（高地址）
+读,0x03,20,0x0014,Arm 1 Data,Arm 1 Joint 2 position (float) [deg],第 1 字（低地址）
+读,0x03,21,0x0015,Arm 1 Data,Arm 1 Joint 2 position (float) [deg],第 2 字（高地址）
+读,0x03,22,0x0016,Arm 1 Data,Arm 1 Joint 3 position (float) [deg],第 1 字（低地址）
+读,0x03,23,0x0017,Arm 1 Data,Arm 1 Joint 3 position (float) [deg],第 2 字（高地址）
+读,0x03,24,0x0018,Arm 1 Data,Arm 1 Joint 4 position (float) [deg],第 1 字（低地址）
+读,0x03,25,0x0019,Arm 1 Data,Arm 1 Joint 4 position (float) [deg],第 2 字（高地址）
+读,0x03,26,0x001A,Arm 1 Data,Arm 1 Joint 5 position (float) [deg],第 1 字（低地址）
+读,0x03,27,0x001B,Arm 1 Data,Arm 1 Joint 5 position (float) [deg],第 2 字（高地址）
+读,0x03,28,0x001C,Arm 1 Data,Arm 1 Joint 6 position (float) [deg],第 1 字（低地址）
+读,0x03,29,0x001D,Arm 1 Data,Arm 1 Joint 6 position (float) [deg],第 2 字（高地址）
+读,0x03,30,0x001E,Arm 1 Data,Arm 1 Joint 7 position (float) [deg],第 1 字（低地址）
+读,0x03,31,0x001F,Arm 1 Data,Arm 1 Joint 7 position (float) [deg],第 2 字（高地址）
+读,0x03,32,0x0020,Arm 1 Data,Arm 1 Joint 1 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,33,0x0021,Arm 1 Data,Arm 1 Joint 1 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,34,0x0022,Arm 1 Data,Arm 1 Joint 2 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,35,0x0023,Arm 1 Data,Arm 1 Joint 2 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,36,0x0024,Arm 1 Data,Arm 1 Joint 3 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,37,0x0025,Arm 1 Data,Arm 1 Joint 3 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,38,0x0026,Arm 1 Data,Arm 1 Joint 4 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,39,0x0027,Arm 1 Data,Arm 1 Joint 4 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,40,0x0028,Arm 1 Data,Arm 1 Joint 5 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,41,0x0029,Arm 1 Data,Arm 1 Joint 5 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,42,0x002A,Arm 1 Data,Arm 1 Joint 6 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,43,0x002B,Arm 1 Data,Arm 1 Joint 6 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,44,0x002C,Arm 1 Data,Arm 1 Joint 7 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,45,0x002D,Arm 1 Data,Arm 1 Joint 7 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,46,0x002E,Arm 1 Data,Arm 1 Joint 1 torque (float) [Nm],第 1 字（低地址）
+读,0x03,47,0x002F,Arm 1 Data,Arm 1 Joint 1 torque (float) [Nm],第 2 字（高地址）
+读,0x03,48,0x0030,Arm 1 Data,Arm 1 Joint 2 torque (float) [Nm],第 1 字（低地址）
+读,0x03,49,0x0031,Arm 1 Data,Arm 1 Joint 2 torque (float) [Nm],第 2 字（高地址）
+读,0x03,50,0x0032,Arm 1 Data,Arm 1 Joint 3 torque (float) [Nm],第 1 字（低地址）
+读,0x03,51,0x0033,Arm 1 Data,Arm 1 Joint 3 torque (float) [Nm],第 2 字（高地址）
+读,0x03,52,0x0034,Arm 1 Data,Arm 1 Joint 4 torque (float) [Nm],第 1 字（低地址）
+读,0x03,53,0x0035,Arm 1 Data,Arm 1 Joint 4 torque (float) [Nm],第 2 字（高地址）
+读,0x03,54,0x0036,Arm 1 Data,Arm 1 Joint 5 torque (float) [Nm],第 1 字（低地址）
+读,0x03,55,0x0037,Arm 1 Data,Arm 1 Joint 5 torque (float) [Nm],第 2 字（高地址）
+读,0x03,56,0x0038,Arm 1 Data,Arm 1 Joint 6 torque (float) [Nm],第 1 字（低地址）
+读,0x03,57,0x0039,Arm 1 Data,Arm 1 Joint 6 torque (float) [Nm],第 2 字（高地址）
+读,0x03,58,0x003A,Arm 1 Data,Arm 1 Joint 7 torque (float) [Nm],第 1 字（低地址）
+读,0x03,59,0x003B,Arm 1 Data,Arm 1 Joint 7 torque (float) [Nm],第 2 字（高地址）
+读,0x03,60,0x003C,Arm 1 Data,Arm 1 TCP position X (float) [m],第 1 字（低地址）
+读,0x03,61,0x003D,Arm 1 Data,Arm 1 TCP position X (float) [m],第 2 字（高地址）
+读,0x03,62,0x003E,Arm 1 Data,Arm 1 TCP position Y (float) [m],第 1 字（低地址）
+读,0x03,63,0x003F,Arm 1 Data,Arm 1 TCP position Y (float) [m],第 2 字（高地址）
+读,0x03,64,0x0040,Arm 1 Data,Arm 1 TCP position Z (float) [m],第 1 字（低地址）
+读,0x03,65,0x0041,Arm 1 Data,Arm 1 TCP position Z (float) [m],第 2 字（高地址）
+读,0x03,66,0x0042,Arm 1 Data,Arm 1 TCP rotation Rx (float) [rad],第 1 字（低地址）
+读,0x03,67,0x0043,Arm 1 Data,Arm 1 TCP rotation Rx (float) [rad],第 2 字（高地址）
+读,0x03,68,0x0044,Arm 1 Data,Arm 1 TCP rotation Ry (float) [rad],第 1 字（低地址）
+读,0x03,69,0x0045,Arm 1 Data,Arm 1 TCP rotation Ry (float) [rad],第 2 字（高地址）
+读,0x03,70,0x0046,Arm 1 Data,Arm 1 TCP rotation Rz (float) [rad],第 1 字（低地址）
+读,0x03,71,0x0047,Arm 1 Data,Arm 1 TCP rotation Rz (float) [rad],第 2 字（高地址）
+读,0x03,72,0x0048,Arm 1 Data,Arm 1 TCP linear velocity X (float) [m/s],第 1 字（低地址）
+读,0x03,73,0x0049,Arm 1 Data,Arm 1 TCP linear velocity X (float) [m/s],第 2 字（高地址）
+读,0x03,74,0x004A,Arm 1 Data,Arm 1 TCP linear velocity Y (float) [m/s],第 1 字（低地址）
+读,0x03,75,0x004B,Arm 1 Data,Arm 1 TCP linear velocity Y (float) [m/s],第 2 字（高地址）
+读,0x03,76,0x004C,Arm 1 Data,Arm 1 TCP linear velocity Z (float) [m/s],第 1 字（低地址）
+读,0x03,77,0x004D,Arm 1 Data,Arm 1 TCP linear velocity Z (float) [m/s],第 2 字（高地址）
+读,0x03,78,0x004E,Arm 1 Data,Arm 1 TCP angular velocity Rx (float) [rad/s],第 1 字（低地址）
+读,0x03,79,0x004F,Arm 1 Data,Arm 1 TCP angular velocity Rx (float) [rad/s],第 2 字（高地址）
+读,0x03,80,0x0050,Arm 1 Data,Arm 1 TCP angular velocity Ry (float) [rad/s],第 1 字（低地址）
+读,0x03,81,0x0051,Arm 1 Data,Arm 1 TCP angular velocity Ry (float) [rad/s],第 2 字（高地址）
+读,0x03,82,0x0052,Arm 1 Data,Arm 1 TCP angular velocity Rz (float) [rad/s],第 1 字（低地址）
+读,0x03,83,0x0053,Arm 1 Data,Arm 1 TCP angular velocity Rz (float) [rad/s],第 2 字（高地址）
+读,0x03,84,0x0054,Arm 1 Data,Arm 1 TCP force X (float) [N],第 1 字（低地址）
+读,0x03,85,0x0055,Arm 1 Data,Arm 1 TCP force X (float) [N],第 2 字（高地址）
+读,0x03,86,0x0056,Arm 1 Data,Arm 1 TCP force Y (float) [N],第 1 字（低地址）
+读,0x03,87,0x0057,Arm 1 Data,Arm 1 TCP force Y (float) [N],第 2 字（高地址）
+读,0x03,88,0x0058,Arm 1 Data,Arm 1 TCP force Z (float) [N],第 1 字（低地址）
+读,0x03,89,0x0059,Arm 1 Data,Arm 1 TCP force Z (float) [N],第 2 字（高地址）
+读,0x03,90,0x005A,Arm 1 Data,Arm 1 TCP torque X (float) [Nm],第 1 字（低地址）
+读,0x03,91,0x005B,Arm 1 Data,Arm 1 TCP torque X (float) [Nm],第 2 字（高地址）
+读,0x03,92,0x005C,Arm 1 Data,Arm 1 TCP torque Y (float) [Nm],第 1 字（低地址）
+读,0x03,93,0x005D,Arm 1 Data,Arm 1 TCP torque Y (float) [Nm],第 2 字（高地址）
+读,0x03,94,0x005E,Arm 1 Data,Arm 1 TCP torque Z (float) [Nm],第 1 字（低地址）
+读,0x03,95,0x005F,Arm 1 Data,Arm 1 TCP torque Z (float) [Nm],第 2 字（高地址）
+读,0x03,96,0x0060,Arm 1 Data,Arm 1 Force scalar (float) [N],第 1 字（低地址）
+读,0x03,97,0x0061,Arm 1 Data,Arm 1 Force scalar (float) [N],第 2 字（高地址）
+读,0x03,98,0x0062,Ext Axis,External axis 1 position (float) [deg],第 1 字（低地址）
+读,0x03,99,0x0063,Ext Axis,External axis 1 position (float) [deg],第 2 字（高地址）
+读,0x03,100,0x0064,Ext Axis,External axis 2 position (float) [deg],第 1 字（低地址）
+读,0x03,101,0x0065,Ext Axis,External axis 2 position (float) [deg],第 2 字（高地址）
+读,0x03,102,0x0066,Ext Axis,External axis 3 position (float) [deg],第 1 字（低地址）
+读,0x03,103,0x0067,Ext Axis,External axis 3 position (float) [deg],第 2 字（高地址）
+读,0x03,104,0x0068,Ext Axis,External axis 4 position (float) [deg],第 1 字（低地址）
+读,0x03,105,0x0069,Ext Axis,External axis 4 position (float) [deg],第 2 字（高地址）
+读,0x03,106,0x006A,Ext Axis,External axis 5 position (float) [deg],第 1 字（低地址）
+读,0x03,107,0x006B,Ext Axis,External axis 5 position (float) [deg],第 2 字（高地址）
+读,0x03,108,0x006C,Ext Axis,External axis 6 position (float) [deg],第 1 字（低地址）
+读,0x03,109,0x006D,Ext Axis,External axis 6 position (float) [deg],第 2 字（高地址）
+读,0x03,110,0x006E,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 1/12 字）
+读,0x03,111,0x006F,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 2/12 字）
+读,0x03,112,0x0070,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 3/12 字）
+读,0x03,113,0x0071,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 4/12 字）
+读,0x03,114,0x0072,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 5/12 字）
+读,0x03,115,0x0073,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 6/12 字）
+读,0x03,116,0x0074,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 7/12 字）
+读,0x03,117,0x0075,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 8/12 字）
+读,0x03,118,0x0076,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 9/12 字）
+读,0x03,119,0x0077,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 10/12 字）
+读,0x03,120,0x0078,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 11/12 字）
+读,0x03,121,0x0079,Reserved1,"Reserved1 (24 bytes, regs 110–121)",保留（第 12/12 字）
+读,0x03,122,0x007A,Arm 2 Data,Arm 2 Joint 1 position (float) [deg],第 1 字（低地址）
+读,0x03,123,0x007B,Arm 2 Data,Arm 2 Joint 1 position (float) [deg],第 2 字（高地址）
+读,0x03,124,0x007C,Arm 2 Data,Arm 2 Joint 2 position (float) [deg],第 1 字（低地址）
+读,0x03,125,0x007D,Arm 2 Data,Arm 2 Joint 2 position (float) [deg],第 2 字（高地址）
+读,0x03,126,0x007E,Arm 2 Data,Arm 2 Joint 3 position (float) [deg],第 1 字（低地址）
+读,0x03,127,0x007F,Arm 2 Data,Arm 2 Joint 3 position (float) [deg],第 2 字（高地址）
+读,0x03,128,0x0080,Arm 2 Data,Arm 2 Joint 4 position (float) [deg],第 1 字（低地址）
+读,0x03,129,0x0081,Arm 2 Data,Arm 2 Joint 4 position (float) [deg],第 2 字（高地址）
+读,0x03,130,0x0082,Arm 2 Data,Arm 2 Joint 5 position (float) [deg],第 1 字（低地址）
+读,0x03,131,0x0083,Arm 2 Data,Arm 2 Joint 5 position (float) [deg],第 2 字（高地址）
+读,0x03,132,0x0084,Arm 2 Data,Arm 2 Joint 6 position (float) [deg],第 1 字（低地址）
+读,0x03,133,0x0085,Arm 2 Data,Arm 2 Joint 6 position (float) [deg],第 2 字（高地址）
+读,0x03,134,0x0086,Arm 2 Data,Arm 2 Joint 7 position (float) [deg],第 1 字（低地址）
+读,0x03,135,0x0087,Arm 2 Data,Arm 2 Joint 7 position (float) [deg],第 2 字（高地址）
+读,0x03,136,0x0088,Arm 2 Data,Arm 2 Joint 1 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,137,0x0089,Arm 2 Data,Arm 2 Joint 1 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,138,0x008A,Arm 2 Data,Arm 2 Joint 2 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,139,0x008B,Arm 2 Data,Arm 2 Joint 2 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,140,0x008C,Arm 2 Data,Arm 2 Joint 3 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,141,0x008D,Arm 2 Data,Arm 2 Joint 3 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,142,0x008E,Arm 2 Data,Arm 2 Joint 4 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,143,0x008F,Arm 2 Data,Arm 2 Joint 4 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,144,0x0090,Arm 2 Data,Arm 2 Joint 5 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,145,0x0091,Arm 2 Data,Arm 2 Joint 5 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,146,0x0092,Arm 2 Data,Arm 2 Joint 6 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,147,0x0093,Arm 2 Data,Arm 2 Joint 6 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,148,0x0094,Arm 2 Data,Arm 2 Joint 7 velocity (float) [deg/s],第 1 字（低地址）
+读,0x03,149,0x0095,Arm 2 Data,Arm 2 Joint 7 velocity (float) [deg/s],第 2 字（高地址）
+读,0x03,150,0x0096,Arm 2 Data,Arm 2 Joint 1 torque (float) [Nm],第 1 字（低地址）
+读,0x03,151,0x0097,Arm 2 Data,Arm 2 Joint 1 torque (float) [Nm],第 2 字（高地址）
+读,0x03,152,0x0098,Arm 2 Data,Arm 2 Joint 2 torque (float) [Nm],第 1 字（低地址）
+读,0x03,153,0x0099,Arm 2 Data,Arm 2 Joint 2 torque (float) [Nm],第 2 字（高地址）
+读,0x03,154,0x009A,Arm 2 Data,Arm 2 Joint 3 torque (float) [Nm],第 1 字（低地址）
+读,0x03,155,0x009B,Arm 2 Data,Arm 2 Joint 3 torque (float) [Nm],第 2 字（高地址）
+读,0x03,156,0x009C,Arm 2 Data,Arm 2 Joint 4 torque (float) [Nm],第 1 字（低地址）
+读,0x03,157,0x009D,Arm 2 Data,Arm 2 Joint 4 torque (float) [Nm],第 2 字（高地址）
+读,0x03,158,0x009E,Arm 2 Data,Arm 2 Joint 5 torque (float) [Nm],第 1 字（低地址）
+读,0x03,159,0x009F,Arm 2 Data,Arm 2 Joint 5 torque (float) [Nm],第 2 字（高地址）
+读,0x03,160,0x00A0,Arm 2 Data,Arm 2 Joint 6 torque (float) [Nm],第 1 字（低地址）
+读,0x03,161,0x00A1,Arm 2 Data,Arm 2 Joint 6 torque (float) [Nm],第 2 字（高地址）
+读,0x03,162,0x00A2,Arm 2 Data,Arm 2 Joint 7 torque (float) [Nm],第 1 字（低地址）
+读,0x03,163,0x00A3,Arm 2 Data,Arm 2 Joint 7 torque (float) [Nm],第 2 字（高地址）
+读,0x03,164,0x00A4,Arm 2 Data,Arm 2 TCP position X (float) [m],第 1 字（低地址）
+读,0x03,165,0x00A5,Arm 2 Data,Arm 2 TCP position X (float) [m],第 2 字（高地址）
+读,0x03,166,0x00A6,Arm 2 Data,Arm 2 TCP position Y (float) [m],第 1 字（低地址）
+读,0x03,167,0x00A7,Arm 2 Data,Arm 2 TCP position Y (float) [m],第 2 字（高地址）
+读,0x03,168,0x00A8,Arm 2 Data,Arm 2 TCP position Z (float) [m],第 1 字（低地址）
+读,0x03,169,0x00A9,Arm 2 Data,Arm 2 TCP position Z (float) [m],第 2 字（高地址）
+读,0x03,170,0x00AA,Arm 2 Data,Arm 2 TCP rotation Rx (float) [rad],第 1 字（低地址）
+读,0x03,171,0x00AB,Arm 2 Data,Arm 2 TCP rotation Rx (float) [rad],第 2 字（高地址）
+读,0x03,172,0x00AC,Arm 2 Data,Arm 2 TCP rotation Ry (float) [rad],第 1 字（低地址）
+读,0x03,173,0x00AD,Arm 2 Data,Arm 2 TCP rotation Ry (float) [rad],第 2 字（高地址）
+读,0x03,174,0x00AE,Arm 2 Data,Arm 2 TCP rotation Rz (float) [rad],第 1 字（低地址）
+读,0x03,175,0x00AF,Arm 2 Data,Arm 2 TCP rotation Rz (float) [rad],第 2 字（高地址）
+读,0x03,176,0x00B0,Arm 2 Data,Arm 2 TCP linear velocity X (float) [m/s],第 1 字（低地址）
+读,0x03,177,0x00B1,Arm 2 Data,Arm 2 TCP linear velocity X (float) [m/s],第 2 字（高地址）
+读,0x03,178,0x00B2,Arm 2 Data,Arm 2 TCP linear velocity Y (float) [m/s],第 1 字（低地址）
+读,0x03,179,0x00B3,Arm 2 Data,Arm 2 TCP linear velocity Y (float) [m/s],第 2 字（高地址）
+读,0x03,180,0x00B4,Arm 2 Data,Arm 2 TCP linear velocity Z (float) [m/s],第 1 字（低地址）
+读,0x03,181,0x00B5,Arm 2 Data,Arm 2 TCP linear velocity Z (float) [m/s],第 2 字（高地址）
+读,0x03,182,0x00B6,Arm 2 Data,Arm 2 TCP angular velocity Rx (float) [rad/s],第 1 字（低地址）
+读,0x03,183,0x00B7,Arm 2 Data,Arm 2 TCP angular velocity Rx (float) [rad/s],第 2 字（高地址）
+读,0x03,184,0x00B8,Arm 2 Data,Arm 2 TCP angular velocity Ry (float) [rad/s],第 1 字（低地址）
+读,0x03,185,0x00B9,Arm 2 Data,Arm 2 TCP angular velocity Ry (float) [rad/s],第 2 字（高地址）
+读,0x03,186,0x00BA,Arm 2 Data,Arm 2 TCP angular velocity Rz (float) [rad/s],第 1 字（低地址）
+读,0x03,187,0x00BB,Arm 2 Data,Arm 2 TCP angular velocity Rz (float) [rad/s],第 2 字（高地址）
+读,0x03,188,0x00BC,Arm 2 Data,Arm 2 TCP force X (float) [N],第 1 字（低地址）
+读,0x03,189,0x00BD,Arm 2 Data,Arm 2 TCP force X (float) [N],第 2 字（高地址）
+读,0x03,190,0x00BE,Arm 2 Data,Arm 2 TCP force Y (float) [N],第 1 字（低地址）
+读,0x03,191,0x00BF,Arm 2 Data,Arm 2 TCP force Y (float) [N],第 2 字（高地址）
+读,0x03,192,0x00C0,Arm 2 Data,Arm 2 TCP force Z (float) [N],第 1 字（低地址）
+读,0x03,193,0x00C1,Arm 2 Data,Arm 2 TCP force Z (float) [N],第 2 字（高地址）
+读,0x03,194,0x00C2,Arm 2 Data,Arm 2 TCP torque X (float) [Nm],第 1 字（低地址）
+读,0x03,195,0x00C3,Arm 2 Data,Arm 2 TCP torque X (float) [Nm],第 2 字（高地址）
+读,0x03,196,0x00C4,Arm 2 Data,Arm 2 TCP torque Y (float) [Nm],第 1 字（低地址）
+读,0x03,197,0x00C5,Arm 2 Data,Arm 2 TCP torque Y (float) [Nm],第 2 字（高地址）
+读,0x03,198,0x00C6,Arm 2 Data,Arm 2 TCP torque Z (float) [Nm],第 1 字（低地址）
+读,0x03,199,0x00C7,Arm 2 Data,Arm 2 TCP torque Z (float) [Nm],第 2 字（高地址）
+读,0x03,200,0x00C8,Arm 2 Data,Arm 2 Force scalar (float) [N],第 1 字（低地址）
+读,0x03,201,0x00C9,Arm 2 Data,Arm 2 Force scalar (float) [N],第 2 字（高地址）
+读,0x03,202,0x00CA,Bit Registers,"Bit output register 0–31 (uint32, FC1 coil addr 0–31)",16 个位（Bit0–Bit15）
+读,0x03,203,0x00CB,Bit Registers,"Bit output register 0–31 (uint32, FC1 coil addr 0–31)",16 个位（Bit16–Bit31）
+读,0x03,204,0x00CC,Bit Registers,"Bit output register 32–63 (uint32, FC1 coil addr 32–63)",16 个位（Bit32–Bit47）
+读,0x03,205,0x00CD,Bit Registers,"Bit output register 32–63 (uint32, FC1 coil addr 32–63)",16 个位（Bit48–Bit63）
+读,0x03,206,0x00CE,Bit Registers,"Bit output register 64–95 (uint32, FC1 coil addr 64–95)",16 个位（Bit64–Bit79）
+读,0x03,207,0x00CF,Bit Registers,"Bit output register 64–95 (uint32, FC1 coil addr 64–95)",16 个位（Bit80–Bit95）
+读,0x03,208,0x00D0,Bit Registers,"Bit output register 96–127 (uint32, FC1 coil addr 96–127)",16 个位（Bit96–Bit111）
+读,0x03,209,0x00D1,Bit Registers,"Bit output register 96–127 (uint32, FC1 coil addr 96–127)",16 个位（Bit112–Bit127）
+读,0x03,210,0x00D2,Bit Registers,"Bit output register 128–159 (uint32, FC1 coil addr 128–159)",16 个位（Bit128–Bit143）
+读,0x03,211,0x00D3,Bit Registers,"Bit output register 128–159 (uint32, FC1 coil addr 128–159)",16 个位（Bit144–Bit159）
+读,0x03,212,0x00D4,Bit Registers,"Bit output register 160–191 (uint32, FC1 coil addr 160–191)",16 个位（Bit160–Bit175）
+读,0x03,213,0x00D5,Bit Registers,"Bit output register 160–191 (uint32, FC1 coil addr 160–191)",16 个位（Bit176–Bit191）
+读,0x03,214,0x00D6,Bit Registers,"Bit output register 192–223 (uint32, FC1 coil addr 192–223)",16 个位（Bit192–Bit207）
+读,0x03,215,0x00D7,Bit Registers,"Bit output register 192–223 (uint32, FC1 coil addr 192–223)",16 个位（Bit208–Bit223）
+读,0x03,216,0x00D8,Bit Registers,"Bit output register 224–255 (uint32, FC1 coil addr 224–255)",16 个位（Bit224–Bit239）
+读,0x03,217,0x00D9,Bit Registers,"Bit output register 224–255 (uint32, FC1 coil addr 224–255)",16 个位（Bit240–Bit255）
+读,0x03,218,0x00DA,Int Registers,Int output register 0 (int32),第 1 字（低地址）
+读,0x03,219,0x00DB,Int Registers,Int output register 0 (int32),第 2 字（高地址）
+读,0x03,220,0x00DC,Int Registers,Int output register 1 (int32),第 1 字（低地址）
+读,0x03,221,0x00DD,Int Registers,Int output register 1 (int32),第 2 字（高地址）
+读,0x03,222,0x00DE,Int Registers,Int output register 2 (int32),第 1 字（低地址）
+读,0x03,223,0x00DF,Int Registers,Int output register 2 (int32),第 2 字（高地址）
+读,0x03,224,0x00E0,Int Registers,Int output register 3 (int32),第 1 字（低地址）
+读,0x03,225,0x00E1,Int Registers,Int output register 3 (int32),第 2 字（高地址）
+读,0x03,226,0x00E2,Int Registers,Int output register 4 (int32),第 1 字（低地址）
+读,0x03,227,0x00E3,Int Registers,Int output register 4 (int32),第 2 字（高地址）
+读,0x03,228,0x00E4,Int Registers,Int output register 5 (int32),第 1 字（低地址）
+读,0x03,229,0x00E5,Int Registers,Int output register 5 (int32),第 2 字（高地址）
+读,0x03,230,0x00E6,Int Registers,Int output register 6 (int32),第 1 字（低地址）
+读,0x03,231,0x00E7,Int Registers,Int output register 6 (int32),第 2 字（高地址）
+读,0x03,232,0x00E8,Int Registers,Int output register 7 (int32),第 1 字（低地址）
+读,0x03,233,0x00E9,Int Registers,Int output register 7 (int32),第 2 字（高地址）
+读,0x03,234,0x00EA,Int Registers,Int output register 8 (int32),第 1 字（低地址）
+读,0x03,235,0x00EB,Int Registers,Int output register 8 (int32),第 2 字（高地址）
+读,0x03,236,0x00EC,Int Registers,Int output register 9 (int32),第 1 字（低地址）
+读,0x03,237,0x00ED,Int Registers,Int output register 9 (int32),第 2 字（高地址）
+读,0x03,238,0x00EE,Int Registers,Int output register 10 (int32),第 1 字（低地址）
+读,0x03,239,0x00EF,Int Registers,Int output register 10 (int32),第 2 字（高地址）
+读,0x03,240,0x00F0,Int Registers,Int output register 11 (int32),第 1 字（低地址）
+读,0x03,241,0x00F1,Int Registers,Int output register 11 (int32),第 2 字（高地址）
+读,0x03,242,0x00F2,Int Registers,Int output register 12 (int32),第 1 字（低地址）
+读,0x03,243,0x00F3,Int Registers,Int output register 12 (int32),第 2 字（高地址）
+读,0x03,244,0x00F4,Int Registers,Int output register 13 (int32),第 1 字（低地址）
+读,0x03,245,0x00F5,Int Registers,Int output register 13 (int32),第 2 字（高地址）
+读,0x03,246,0x00F6,Int Registers,Int output register 14 (int32),第 1 字（低地址）
+读,0x03,247,0x00F7,Int Registers,Int output register 14 (int32),第 2 字（高地址）
+读,0x03,248,0x00F8,Int Registers,Int output register 15 (int32),第 1 字（低地址）
+读,0x03,249,0x00F9,Int Registers,Int output register 15 (int32),第 2 字（高地址）
+读,0x03,250,0x00FA,Float Registers,Float output register 0 (float),第 1 字（低地址）
+读,0x03,251,0x00FB,Float Registers,Float output register 0 (float),第 2 字（高地址）
+读,0x03,252,0x00FC,Float Registers,Float output register 1 (float),第 1 字（低地址）
+读,0x03,253,0x00FD,Float Registers,Float output register 1 (float),第 2 字（高地址）
+读,0x03,254,0x00FE,Float Registers,Float output register 2 (float),第 1 字（低地址）
+读,0x03,255,0x00FF,Float Registers,Float output register 2 (float),第 2 字（高地址）
+读,0x03,256,0x0100,Float Registers,Float output register 3 (float),第 1 字（低地址）
+读,0x03,257,0x0101,Float Registers,Float output register 3 (float),第 2 字（高地址）
+读,0x03,258,0x0102,Float Registers,Float output register 4 (float),第 1 字（低地址）
+读,0x03,259,0x0103,Float Registers,Float output register 4 (float),第 2 字（高地址）
+读,0x03,260,0x0104,Float Registers,Float output register 5 (float),第 1 字（低地址）
+读,0x03,261,0x0105,Float Registers,Float output register 5 (float),第 2 字（高地址）
+读,0x03,262,0x0106,Float Registers,Float output register 6 (float),第 1 字（低地址）
+读,0x03,263,0x0107,Float Registers,Float output register 6 (float),第 2 字（高地址）
+读,0x03,264,0x0108,Float Registers,Float output register 7 (float),第 1 字（低地址）
+读,0x03,265,0x0109,Float Registers,Float output register 7 (float),第 2 字（高地址）
+读,0x03,266,0x010A,Float Registers,Float output register 8 (float),第 1 字（低地址）
+读,0x03,267,0x010B,Float Registers,Float output register 8 (float),第 2 字（高地址）
+读,0x03,268,0x010C,Float Registers,Float output register 9 (float),第 1 字（低地址）
+读,0x03,269,0x010D,Float Registers,Float output register 9 (float),第 2 字（高地址）
+读,0x03,270,0x010E,Float Registers,Float output register 10 (float),第 1 字（低地址）
+读,0x03,271,0x010F,Float Registers,Float output register 10 (float),第 2 字（高地址）
+读,0x03,272,0x0110,Float Registers,Float output register 11 (float),第 1 字（低地址）
+读,0x03,273,0x0111,Float Registers,Float output register 11 (float),第 2 字（高地址）
+读,0x03,274,0x0112,Float Registers,Float output register 12 (float),第 1 字（低地址）
+读,0x03,275,0x0113,Float Registers,Float output register 12 (float),第 2 字（高地址）
+读,0x03,276,0x0114,Float Registers,Float output register 13 (float),第 1 字（低地址）
+读,0x03,277,0x0115,Float Registers,Float output register 13 (float),第 2 字（高地址）
+读,0x03,278,0x0116,Float Registers,Float output register 14 (float),第 1 字（低地址）
+读,0x03,279,0x0117,Float Registers,Float output register 14 (float),第 2 字（高地址）
+读,0x03,280,0x0118,Float Registers,Float output register 15 (float),第 1 字（低地址）
+读,0x03,281,0x0119,Float Registers,Float output register 15 (float),第 2 字（高地址）
+读,0x03,282,0x011A,Float Registers,Float output register 16 (float),第 1 字（低地址）
+读,0x03,283,0x011B,Float Registers,Float output register 16 (float),第 2 字（高地址）
+读,0x03,284,0x011C,Float Registers,Float output register 17 (float),第 1 字（低地址）
+读,0x03,285,0x011D,Float Registers,Float output register 17 (float),第 2 字（高地址）
+读,0x03,286,0x011E,Float Registers,Float output register 18 (float),第 1 字（低地址）
+读,0x03,287,0x011F,Float Registers,Float output register 18 (float),第 2 字（高地址）
+读,0x03,288,0x0120,Float Registers,Float output register 19 (float),第 1 字（低地址）
+读,0x03,289,0x0121,Float Registers,Float output register 19 (float),第 2 字（高地址）
+读,0x03,290,0x0122,Float Registers,Float output register 20 (float),第 1 字（低地址）
+读,0x03,291,0x0123,Float Registers,Float output register 20 (float),第 2 字（高地址）
+读,0x03,292,0x0124,Float Registers,Float output register 21 (float),第 1 字（低地址）
+读,0x03,293,0x0125,Float Registers,Float output register 21 (float),第 2 字（高地址）
+读,0x03,294,0x0126,Float Registers,Float output register 22 (float),第 1 字（低地址）
+读,0x03,295,0x0127,Float Registers,Float output register 22 (float),第 2 字（高地址）
+读,0x03,296,0x0128,Float Registers,Float output register 23 (float),第 1 字（低地址）
+读,0x03,297,0x0129,Float Registers,Float output register 23 (float),第 2 字（高地址）
+读,0x03,298,0x012A,Float Registers,Float output register 24 (float),第 1 字（低地址）
+读,0x03,299,0x012B,Float Registers,Float output register 24 (float),第 2 字（高地址）
+读,0x03,300,0x012C,Float Registers,Float output register 25 (float),第 1 字（低地址）
+读,0x03,301,0x012D,Float Registers,Float output register 25 (float),第 2 字（高地址）
+读,0x03,302,0x012E,Float Registers,Float output register 26 (float),第 1 字（低地址）
+读,0x03,303,0x012F,Float Registers,Float output register 26 (float),第 2 字（高地址）
+读,0x03,304,0x0130,Float Registers,Float output register 27 (float),第 1 字（低地址）
+读,0x03,305,0x0131,Float Registers,Float output register 27 (float),第 2 字（高地址）
+读,0x03,306,0x0132,Float Registers,Float output register 28 (float),第 1 字（低地址）
+读,0x03,307,0x0133,Float Registers,Float output register 28 (float),第 2 字（高地址）
+读,0x03,308,0x0134,Float Registers,Float output register 29 (float),第 1 字（低地址）
+读,0x03,309,0x0135,Float Registers,Float output register 29 (float),第 2 字（高地址）
+读,0x03,310,0x0136,Float Registers,Float output register 30 (float),第 1 字（低地址）
+读,0x03,311,0x0137,Float Registers,Float output register 30 (float),第 2 字（高地址）
+读,0x03,312,0x0138,Float Registers,Float output register 31 (float),第 1 字（低地址）
+读,0x03,313,0x0139,Float Registers,Float output register 31 (float),第 2 字（高地址）
+读,0x03,314,0x013A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 1/256 字）
+读,0x03,315,0x013B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 2/256 字）
+读,0x03,316,0x013C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 3/256 字）
+读,0x03,317,0x013D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 4/256 字）
+读,0x03,318,0x013E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 5/256 字）
+读,0x03,319,0x013F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 6/256 字）
+读,0x03,320,0x0140,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 7/256 字）
+读,0x03,321,0x0141,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 8/256 字）
+读,0x03,322,0x0142,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 9/256 字）
+读,0x03,323,0x0143,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 10/256 字）
+读,0x03,324,0x0144,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 11/256 字）
+读,0x03,325,0x0145,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 12/256 字）
+读,0x03,326,0x0146,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 13/256 字）
+读,0x03,327,0x0147,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 14/256 字）
+读,0x03,328,0x0148,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 15/256 字）
+读,0x03,329,0x0149,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 16/256 字）
+读,0x03,330,0x014A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 17/256 字）
+读,0x03,331,0x014B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 18/256 字）
+读,0x03,332,0x014C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 19/256 字）
+读,0x03,333,0x014D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 20/256 字）
+读,0x03,334,0x014E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 21/256 字）
+读,0x03,335,0x014F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 22/256 字）
+读,0x03,336,0x0150,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 23/256 字）
+读,0x03,337,0x0151,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 24/256 字）
+读,0x03,338,0x0152,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 25/256 字）
+读,0x03,339,0x0153,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 26/256 字）
+读,0x03,340,0x0154,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 27/256 字）
+读,0x03,341,0x0155,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 28/256 字）
+读,0x03,342,0x0156,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 29/256 字）
+读,0x03,343,0x0157,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 30/256 字）
+读,0x03,344,0x0158,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 31/256 字）
+读,0x03,345,0x0159,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 32/256 字）
+读,0x03,346,0x015A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 33/256 字）
+读,0x03,347,0x015B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 34/256 字）
+读,0x03,348,0x015C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 35/256 字）
+读,0x03,349,0x015D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 36/256 字）
+读,0x03,350,0x015E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 37/256 字）
+读,0x03,351,0x015F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 38/256 字）
+读,0x03,352,0x0160,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 39/256 字）
+读,0x03,353,0x0161,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 40/256 字）
+读,0x03,354,0x0162,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 41/256 字）
+读,0x03,355,0x0163,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 42/256 字）
+读,0x03,356,0x0164,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 43/256 字）
+读,0x03,357,0x0165,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 44/256 字）
+读,0x03,358,0x0166,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 45/256 字）
+读,0x03,359,0x0167,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 46/256 字）
+读,0x03,360,0x0168,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 47/256 字）
+读,0x03,361,0x0169,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 48/256 字）
+读,0x03,362,0x016A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 49/256 字）
+读,0x03,363,0x016B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 50/256 字）
+读,0x03,364,0x016C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 51/256 字）
+读,0x03,365,0x016D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 52/256 字）
+读,0x03,366,0x016E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 53/256 字）
+读,0x03,367,0x016F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 54/256 字）
+读,0x03,368,0x0170,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 55/256 字）
+读,0x03,369,0x0171,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 56/256 字）
+读,0x03,370,0x0172,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 57/256 字）
+读,0x03,371,0x0173,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 58/256 字）
+读,0x03,372,0x0174,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 59/256 字）
+读,0x03,373,0x0175,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 60/256 字）
+读,0x03,374,0x0176,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 61/256 字）
+读,0x03,375,0x0177,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 62/256 字）
+读,0x03,376,0x0178,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 63/256 字）
+读,0x03,377,0x0179,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 64/256 字）
+读,0x03,378,0x017A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 65/256 字）
+读,0x03,379,0x017B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 66/256 字）
+读,0x03,380,0x017C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 67/256 字）
+读,0x03,381,0x017D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 68/256 字）
+读,0x03,382,0x017E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 69/256 字）
+读,0x03,383,0x017F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 70/256 字）
+读,0x03,384,0x0180,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 71/256 字）
+读,0x03,385,0x0181,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 72/256 字）
+读,0x03,386,0x0182,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 73/256 字）
+读,0x03,387,0x0183,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 74/256 字）
+读,0x03,388,0x0184,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 75/256 字）
+读,0x03,389,0x0185,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 76/256 字）
+读,0x03,390,0x0186,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 77/256 字）
+读,0x03,391,0x0187,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 78/256 字）
+读,0x03,392,0x0188,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 79/256 字）
+读,0x03,393,0x0189,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 80/256 字）
+读,0x03,394,0x018A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 81/256 字）
+读,0x03,395,0x018B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 82/256 字）
+读,0x03,396,0x018C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 83/256 字）
+读,0x03,397,0x018D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 84/256 字）
+读,0x03,398,0x018E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 85/256 字）
+读,0x03,399,0x018F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 86/256 字）
+读,0x03,400,0x0190,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 87/256 字）
+读,0x03,401,0x0191,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 88/256 字）
+读,0x03,402,0x0192,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 89/256 字）
+读,0x03,403,0x0193,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 90/256 字）
+读,0x03,404,0x0194,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 91/256 字）
+读,0x03,405,0x0195,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 92/256 字）
+读,0x03,406,0x0196,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 93/256 字）
+读,0x03,407,0x0197,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 94/256 字）
+读,0x03,408,0x0198,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 95/256 字）
+读,0x03,409,0x0199,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 96/256 字）
+读,0x03,410,0x019A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 97/256 字）
+读,0x03,411,0x019B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 98/256 字）
+读,0x03,412,0x019C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 99/256 字）
+读,0x03,413,0x019D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 100/256 字）
+读,0x03,414,0x019E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 101/256 字）
+读,0x03,415,0x019F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 102/256 字）
+读,0x03,416,0x01A0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 103/256 字）
+读,0x03,417,0x01A1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 104/256 字）
+读,0x03,418,0x01A2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 105/256 字）
+读,0x03,419,0x01A3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 106/256 字）
+读,0x03,420,0x01A4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 107/256 字）
+读,0x03,421,0x01A5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 108/256 字）
+读,0x03,422,0x01A6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 109/256 字）
+读,0x03,423,0x01A7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 110/256 字）
+读,0x03,424,0x01A8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 111/256 字）
+读,0x03,425,0x01A9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 112/256 字）
+读,0x03,426,0x01AA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 113/256 字）
+读,0x03,427,0x01AB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 114/256 字）
+读,0x03,428,0x01AC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 115/256 字）
+读,0x03,429,0x01AD,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 116/256 字）
+读,0x03,430,0x01AE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 117/256 字）
+读,0x03,431,0x01AF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 118/256 字）
+读,0x03,432,0x01B0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 119/256 字）
+读,0x03,433,0x01B1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 120/256 字）
+读,0x03,434,0x01B2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 121/256 字）
+读,0x03,435,0x01B3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 122/256 字）
+读,0x03,436,0x01B4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 123/256 字）
+读,0x03,437,0x01B5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 124/256 字）
+读,0x03,438,0x01B6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 125/256 字）
+读,0x03,439,0x01B7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 126/256 字）
+读,0x03,440,0x01B8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 127/256 字）
+读,0x03,441,0x01B9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 128/256 字）
+读,0x03,442,0x01BA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 129/256 字）
+读,0x03,443,0x01BB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 130/256 字）
+读,0x03,444,0x01BC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 131/256 字）
+读,0x03,445,0x01BD,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 132/256 字）
+读,0x03,446,0x01BE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 133/256 字）
+读,0x03,447,0x01BF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 134/256 字）
+读,0x03,448,0x01C0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 135/256 字）
+读,0x03,449,0x01C1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 136/256 字）
+读,0x03,450,0x01C2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 137/256 字）
+读,0x03,451,0x01C3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 138/256 字）
+读,0x03,452,0x01C4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 139/256 字）
+读,0x03,453,0x01C5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 140/256 字）
+读,0x03,454,0x01C6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 141/256 字）
+读,0x03,455,0x01C7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 142/256 字）
+读,0x03,456,0x01C8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 143/256 字）
+读,0x03,457,0x01C9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 144/256 字）
+读,0x03,458,0x01CA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 145/256 字）
+读,0x03,459,0x01CB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 146/256 字）
+读,0x03,460,0x01CC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 147/256 字）
+读,0x03,461,0x01CD,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 148/256 字）
+读,0x03,462,0x01CE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 149/256 字）
+读,0x03,463,0x01CF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 150/256 字）
+读,0x03,464,0x01D0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 151/256 字）
+读,0x03,465,0x01D1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 152/256 字）
+读,0x03,466,0x01D2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 153/256 字）
+读,0x03,467,0x01D3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 154/256 字）
+读,0x03,468,0x01D4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 155/256 字）
+读,0x03,469,0x01D5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 156/256 字）
+读,0x03,470,0x01D6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 157/256 字）
+读,0x03,471,0x01D7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 158/256 字）
+读,0x03,472,0x01D8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 159/256 字）
+读,0x03,473,0x01D9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 160/256 字）
+读,0x03,474,0x01DA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 161/256 字）
+读,0x03,475,0x01DB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 162/256 字）
+读,0x03,476,0x01DC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 163/256 字）
+读,0x03,477,0x01DD,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 164/256 字）
+读,0x03,478,0x01DE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 165/256 字）
+读,0x03,479,0x01DF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 166/256 字）
+读,0x03,480,0x01E0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 167/256 字）
+读,0x03,481,0x01E1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 168/256 字）
+读,0x03,482,0x01E2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 169/256 字）
+读,0x03,483,0x01E3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 170/256 字）
+读,0x03,484,0x01E4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 171/256 字）
+读,0x03,485,0x01E5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 172/256 字）
+读,0x03,486,0x01E6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 173/256 字）
+读,0x03,487,0x01E7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 174/256 字）
+读,0x03,488,0x01E8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 175/256 字）
+读,0x03,489,0x01E9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 176/256 字）
+读,0x03,490,0x01EA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 177/256 字）
+读,0x03,491,0x01EB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 178/256 字）
+读,0x03,492,0x01EC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 179/256 字）
+读,0x03,493,0x01ED,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 180/256 字）
+读,0x03,494,0x01EE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 181/256 字）
+读,0x03,495,0x01EF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 182/256 字）
+读,0x03,496,0x01F0,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 183/256 字）
+读,0x03,497,0x01F1,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 184/256 字）
+读,0x03,498,0x01F2,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 185/256 字）
+读,0x03,499,0x01F3,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 186/256 字）
+读,0x03,500,0x01F4,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 187/256 字）
+读,0x03,501,0x01F5,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 188/256 字）
+读,0x03,502,0x01F6,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 189/256 字）
+读,0x03,503,0x01F7,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 190/256 字）
+读,0x03,504,0x01F8,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 191/256 字）
+读,0x03,505,0x01F9,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 192/256 字）
+读,0x03,506,0x01FA,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 193/256 字）
+读,0x03,507,0x01FB,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 194/256 字）
+读,0x03,508,0x01FC,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 195/256 字）
+读,0x03,509,0x01FD,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 196/256 字）
+读,0x03,510,0x01FE,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 197/256 字）
+读,0x03,511,0x01FF,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 198/256 字）
+读,0x03,512,0x0200,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 199/256 字）
+读,0x03,513,0x0201,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 200/256 字）
+读,0x03,514,0x0202,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 201/256 字）
+读,0x03,515,0x0203,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 202/256 字）
+读,0x03,516,0x0204,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 203/256 字）
+读,0x03,517,0x0205,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 204/256 字）
+读,0x03,518,0x0206,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 205/256 字）
+读,0x03,519,0x0207,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 206/256 字）
+读,0x03,520,0x0208,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 207/256 字）
+读,0x03,521,0x0209,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 208/256 字）
+读,0x03,522,0x020A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 209/256 字）
+读,0x03,523,0x020B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 210/256 字）
+读,0x03,524,0x020C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 211/256 字）
+读,0x03,525,0x020D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 212/256 字）
+读,0x03,526,0x020E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 213/256 字）
+读,0x03,527,0x020F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 214/256 字）
+读,0x03,528,0x0210,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 215/256 字）
+读,0x03,529,0x0211,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 216/256 字）
+读,0x03,530,0x0212,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 217/256 字）
+读,0x03,531,0x0213,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 218/256 字）
+读,0x03,532,0x0214,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 219/256 字）
+读,0x03,533,0x0215,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 220/256 字）
+读,0x03,534,0x0216,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 221/256 字）
+读,0x03,535,0x0217,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 222/256 字）
+读,0x03,536,0x0218,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 223/256 字）
+读,0x03,537,0x0219,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 224/256 字）
+读,0x03,538,0x021A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 225/256 字）
+读,0x03,539,0x021B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 226/256 字）
+读,0x03,540,0x021C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 227/256 字）
+读,0x03,541,0x021D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 228/256 字）
+读,0x03,542,0x021E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 229/256 字）
+读,0x03,543,0x021F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 230/256 字）
+读,0x03,544,0x0220,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 231/256 字）
+读,0x03,545,0x0221,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 232/256 字）
+读,0x03,546,0x0222,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 233/256 字）
+读,0x03,547,0x0223,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 234/256 字）
+读,0x03,548,0x0224,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 235/256 字）
+读,0x03,549,0x0225,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 236/256 字）
+读,0x03,550,0x0226,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 237/256 字）
+读,0x03,551,0x0227,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 238/256 字）
+读,0x03,552,0x0228,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 239/256 字）
+读,0x03,553,0x0229,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 240/256 字）
+读,0x03,554,0x022A,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 241/256 字）
+读,0x03,555,0x022B,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 242/256 字）
+读,0x03,556,0x022C,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 243/256 字）
+读,0x03,557,0x022D,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 244/256 字）
+读,0x03,558,0x022E,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 245/256 字）
+读,0x03,559,0x022F,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 246/256 字）
+读,0x03,560,0x0230,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 247/256 字）
+读,0x03,561,0x0231,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 248/256 字）
+读,0x03,562,0x0232,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 249/256 字）
+读,0x03,563,0x0233,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 250/256 字）
+读,0x03,564,0x0234,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 251/256 字）
+读,0x03,565,0x0235,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 252/256 字）
+读,0x03,566,0x0236,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 253/256 字）
+读,0x03,567,0x0237,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 254/256 字）
+读,0x03,568,0x0238,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 255/256 字）
+读,0x03,569,0x0239,Reserved2,"Reserved2 (512 bytes, regs 314–569)",保留（第 256/256 字）
+写,0x10,0,0x0000,BubDO,"BubDO digital output (uint32, 4 bytes) FC5/FC15 coil 0–31 → bits 0–31",第 1 字（低地址）
+写,0x10,1,0x0001,BubDO,"BubDO digital output (uint32, 4 bytes) FC5/FC15 coil 0–31 → bits 0–31",第 2 字（高地址）
+写,0x10,2,0x0002,BubDO,"BubDO output mask (uint32, 4 bytes) FC5/FC15 coil 32–63 → bits 0–31",第 1 字（低地址）
+写,0x10,3,0x0003,BubDO,"BubDO output mask (uint32, 4 bytes) FC5/FC15 coil 32–63 → bits 0–31",第 2 字（高地址）
+写,0x10,4,0x0004,Bit Registers,Bit input register 0–31 (uint32) | FC5/FC15 coil 64–95,16 个位（Bit0–Bit15）
+写,0x10,5,0x0005,Bit Registers,Bit input register 0–31 (uint32) | FC5/FC15 coil 64–95,16 个位（Bit16–Bit31）
+写,0x10,6,0x0006,Bit Registers,Bit input register 32–63 (uint32) | FC5/FC15 coil 96–127,16 个位（Bit32–Bit47）
+写,0x10,7,0x0007,Bit Registers,Bit input register 32–63 (uint32) | FC5/FC15 coil 96–127,16 个位（Bit48–Bit63）
+写,0x10,8,0x0008,Bit Registers,Bit input register 64–95 (uint32) | FC5/FC15 coil 128–159,16 个位（Bit64–Bit79）
+写,0x10,9,0x0009,Bit Registers,Bit input register 64–95 (uint32) | FC5/FC15 coil 128–159,16 个位（Bit80–Bit95）
+写,0x10,10,0x000A,Bit Registers,Bit input register 96–127 (uint32) | FC5/FC15 coil 160–191,16 个位（Bit96–Bit111）
+写,0x10,11,0x000B,Bit Registers,Bit input register 96–127 (uint32) | FC5/FC15 coil 160–191,16 个位（Bit112–Bit127）
+写,0x10,12,0x000C,Bit Registers,Bit input register 128–159 (uint32) | FC5/FC15 coil 192–223,16 个位（Bit128–Bit143）
+写,0x10,13,0x000D,Bit Registers,Bit input register 128–159 (uint32) | FC5/FC15 coil 192–223,16 个位（Bit144–Bit159）
+写,0x10,14,0x000E,Bit Registers,Bit input register 160–191 (uint32) | FC5/FC15 coil 224–255,16 个位（Bit160–Bit175）
+写,0x10,15,0x000F,Bit Registers,Bit input register 160–191 (uint32) | FC5/FC15 coil 224–255,16 个位（Bit176–Bit191）
+写,0x10,16,0x0010,Bit Registers,Bit input register 192–223 (uint32) | FC5/FC15 coil 256–287,16 个位（Bit192–Bit207）
+写,0x10,17,0x0011,Bit Registers,Bit input register 192–223 (uint32) | FC5/FC15 coil 256–287,16 个位（Bit208–Bit223）
+写,0x10,18,0x0012,Bit Registers,Bit input register 224–255 (uint32) | FC5/FC15 coil 288–319,16 个位（Bit224–Bit239）
+写,0x10,19,0x0013,Bit Registers,Bit input register 224–255 (uint32) | FC5/FC15 coil 288–319,16 个位（Bit240–Bit255）
+写,0x10,20,0x0014,Int Registers,Int input register 0 (int32),第 1 字（低地址）
+写,0x10,21,0x0015,Int Registers,Int input register 0 (int32),第 2 字（高地址）
+写,0x10,22,0x0016,Int Registers,Int input register 1 (int32),第 1 字（低地址）
+写,0x10,23,0x0017,Int Registers,Int input register 1 (int32),第 2 字（高地址）
+写,0x10,24,0x0018,Int Registers,Int input register 2 (int32),第 1 字（低地址）
+写,0x10,25,0x0019,Int Registers,Int input register 2 (int32),第 2 字（高地址）
+写,0x10,26,0x001A,Int Registers,Int input register 3 (int32),第 1 字（低地址）
+写,0x10,27,0x001B,Int Registers,Int input register 3 (int32),第 2 字（高地址）
+写,0x10,28,0x001C,Int Registers,Int input register 4 (int32),第 1 字（低地址）
+写,0x10,29,0x001D,Int Registers,Int input register 4 (int32),第 2 字（高地址）
+写,0x10,30,0x001E,Int Registers,Int input register 5 (int32),第 1 字（低地址）
+写,0x10,31,0x001F,Int Registers,Int input register 5 (int32),第 2 字（高地址）
+写,0x10,32,0x0020,Int Registers,Int input register 6 (int32),第 1 字（低地址）
+写,0x10,33,0x0021,Int Registers,Int input register 6 (int32),第 2 字（高地址）
+写,0x10,34,0x0022,Int Registers,Int input register 7 (int32),第 1 字（低地址）
+写,0x10,35,0x0023,Int Registers,Int input register 7 (int32),第 2 字（高地址）
+写,0x10,36,0x0024,Int Registers,Int input register 8 (int32),第 1 字（低地址）
+写,0x10,37,0x0025,Int Registers,Int input register 8 (int32),第 2 字（高地址）
+写,0x10,38,0x0026,Int Registers,Int input register 9 (int32),第 1 字（低地址）
+写,0x10,39,0x0027,Int Registers,Int input register 9 (int32),第 2 字（高地址）
+写,0x10,40,0x0028,Int Registers,Int input register 10 (int32),第 1 字（低地址）
+写,0x10,41,0x0029,Int Registers,Int input register 10 (int32),第 2 字（高地址）
+写,0x10,42,0x002A,Int Registers,Int input register 11 (int32),第 1 字（低地址）
+写,0x10,43,0x002B,Int Registers,Int input register 11 (int32),第 2 字（高地址）
+写,0x10,44,0x002C,Int Registers,Int input register 12 (int32),第 1 字（低地址）
+写,0x10,45,0x002D,Int Registers,Int input register 12 (int32),第 2 字（高地址）
+写,0x10,46,0x002E,Int Registers,Int input register 13 (int32),第 1 字（低地址）
+写,0x10,47,0x002F,Int Registers,Int input register 13 (int32),第 2 字（高地址）
+写,0x10,48,0x0030,Int Registers,Int input register 14 (int32),第 1 字（低地址）
+写,0x10,49,0x0031,Int Registers,Int input register 14 (int32),第 2 字（高地址）
+写,0x10,50,0x0032,Int Registers,Int input register 15 (int32),第 1 字（低地址）
+写,0x10,51,0x0033,Int Registers,Int input register 15 (int32),第 2 字（高地址）
+写,0x10,52,0x0034,Float Registers,Float input register 0 (float),第 1 字（低地址）
+写,0x10,53,0x0035,Float Registers,Float input register 0 (float),第 2 字（高地址）
+写,0x10,54,0x0036,Float Registers,Float input register 1 (float),第 1 字（低地址）
+写,0x10,55,0x0037,Float Registers,Float input register 1 (float),第 2 字（高地址）
+写,0x10,56,0x0038,Float Registers,Float input register 2 (float),第 1 字（低地址）
+写,0x10,57,0x0039,Float Registers,Float input register 2 (float),第 2 字（高地址）
+写,0x10,58,0x003A,Float Registers,Float input register 3 (float),第 1 字（低地址）
+写,0x10,59,0x003B,Float Registers,Float input register 3 (float),第 2 字（高地址）
+写,0x10,60,0x003C,Float Registers,Float input register 4 (float),第 1 字（低地址）
+写,0x10,61,0x003D,Float Registers,Float input register 4 (float),第 2 字（高地址）
+写,0x10,62,0x003E,Float Registers,Float input register 5 (float),第 1 字（低地址）
+写,0x10,63,0x003F,Float Registers,Float input register 5 (float),第 2 字（高地址）
+写,0x10,64,0x0040,Float Registers,Float input register 6 (float),第 1 字（低地址）
+写,0x10,65,0x0041,Float Registers,Float input register 6 (float),第 2 字（高地址）
+写,0x10,66,0x0042,Float Registers,Float input register 7 (float),第 1 字（低地址）
+写,0x10,67,0x0043,Float Registers,Float input register 7 (float),第 2 字（高地址）
+写,0x10,68,0x0044,Float Registers,Float input register 8 (float),第 1 字（低地址）
+写,0x10,69,0x0045,Float Registers,Float input register 8 (float),第 2 字（高地址）
+写,0x10,70,0x0046,Float Registers,Float input register 9 (float),第 1 字（低地址）
+写,0x10,71,0x0047,Float Registers,Float input register 9 (float),第 2 字（高地址）
+写,0x10,72,0x0048,Float Registers,Float input register 10 (float),第 1 字（低地址）
+写,0x10,73,0x0049,Float Registers,Float input register 10 (float),第 2 字（高地址）
+写,0x10,74,0x004A,Float Registers,Float input register 11 (float),第 1 字（低地址）
+写,0x10,75,0x004B,Float Registers,Float input register 11 (float),第 2 字（高地址）
+写,0x10,76,0x004C,Float Registers,Float input register 12 (float),第 1 字（低地址）
+写,0x10,77,0x004D,Float Registers,Float input register 12 (float),第 2 字（高地址）
+写,0x10,78,0x004E,Float Registers,Float input register 13 (float),第 1 字（低地址）
+写,0x10,79,0x004F,Float Registers,Float input register 13 (float),第 2 字（高地址）
+写,0x10,80,0x0050,Float Registers,Float input register 14 (float),第 1 字（低地址）
+写,0x10,81,0x0051,Float Registers,Float input register 14 (float),第 2 字（高地址）
+写,0x10,82,0x0052,Float Registers,Float input register 15 (float),第 1 字（低地址）
+写,0x10,83,0x0053,Float Registers,Float input register 15 (float),第 2 字（高地址）
+写,0x10,84,0x0054,Float Registers,Float input register 16 (float),第 1 字（低地址）
+写,0x10,85,0x0055,Float Registers,Float input register 16 (float),第 2 字（高地址）
+写,0x10,86,0x0056,Float Registers,Float input register 17 (float),第 1 字（低地址）
+写,0x10,87,0x0057,Float Registers,Float input register 17 (float),第 2 字（高地址）
+写,0x10,88,0x0058,Float Registers,Float input register 18 (float),第 1 字（低地址）
+写,0x10,89,0x0059,Float Registers,Float input register 18 (float),第 2 字（高地址）
+写,0x10,90,0x005A,Float Registers,Float input register 19 (float),第 1 字（低地址）
+写,0x10,91,0x005B,Float Registers,Float input register 19 (float),第 2 字（高地址）
+写,0x10,92,0x005C,Float Registers,Float input register 20 (float),第 1 字（低地址）
+写,0x10,93,0x005D,Float Registers,Float input register 20 (float),第 2 字（高地址）
+写,0x10,94,0x005E,Float Registers,Float input register 21 (float),第 1 字（低地址）
+写,0x10,95,0x005F,Float Registers,Float input register 21 (float),第 2 字（高地址）
+写,0x10,96,0x0060,Float Registers,Float input register 22 (float),第 1 字（低地址）
+写,0x10,97,0x0061,Float Registers,Float input register 22 (float),第 2 字（高地址）
+写,0x10,98,0x0062,Float Registers,Float input register 23 (float),第 1 字（低地址）
+写,0x10,99,0x0063,Float Registers,Float input register 23 (float),第 2 字（高地址）
+写,0x10,100,0x0064,Float Registers,Float input register 24 (float),第 1 字（低地址）
+写,0x10,101,0x0065,Float Registers,Float input register 24 (float),第 2 字（高地址）
+写,0x10,102,0x0066,Float Registers,Float input register 25 (float),第 1 字（低地址）
+写,0x10,103,0x0067,Float Registers,Float input register 25 (float),第 2 字（高地址）
+写,0x10,104,0x0068,Float Registers,Float input register 26 (float),第 1 字（低地址）
+写,0x10,105,0x0069,Float Registers,Float input register 26 (float),第 2 字（高地址）
+写,0x10,106,0x006A,Float Registers,Float input register 27 (float),第 1 字（低地址）
+写,0x10,107,0x006B,Float Registers,Float input register 27 (float),第 2 字（高地址）
+写,0x10,108,0x006C,Float Registers,Float input register 28 (float),第 1 字（低地址）
+写,0x10,109,0x006D,Float Registers,Float input register 28 (float),第 2 字（高地址）
+写,0x10,110,0x006E,Float Registers,Float input register 29 (float),第 1 字（低地址）
+写,0x10,111,0x006F,Float Registers,Float input register 29 (float),第 2 字（高地址）
+写,0x10,112,0x0070,Float Registers,Float input register 30 (float),第 1 字（低地址）
+写,0x10,113,0x0071,Float Registers,Float input register 30 (float),第 2 字（高地址）
+写,0x10,114,0x0072,Float Registers,Float input register 31 (float),第 1 字（低地址）
+写,0x10,115,0x0073,Float Registers,Float input register 31 (float),第 2 字（高地址）
+写,0x10,116,0x0074,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 1/256 字）
+写,0x10,117,0x0075,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 2/256 字）
+写,0x10,118,0x0076,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 3/256 字）
+写,0x10,119,0x0077,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 4/256 字）
+写,0x10,120,0x0078,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 5/256 字）
+写,0x10,121,0x0079,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 6/256 字）
+写,0x10,122,0x007A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 7/256 字）
+写,0x10,123,0x007B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 8/256 字）
+写,0x10,124,0x007C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 9/256 字）
+写,0x10,125,0x007D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 10/256 字）
+写,0x10,126,0x007E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 11/256 字）
+写,0x10,127,0x007F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 12/256 字）
+写,0x10,128,0x0080,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 13/256 字）
+写,0x10,129,0x0081,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 14/256 字）
+写,0x10,130,0x0082,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 15/256 字）
+写,0x10,131,0x0083,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 16/256 字）
+写,0x10,132,0x0084,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 17/256 字）
+写,0x10,133,0x0085,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 18/256 字）
+写,0x10,134,0x0086,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 19/256 字）
+写,0x10,135,0x0087,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 20/256 字）
+写,0x10,136,0x0088,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 21/256 字）
+写,0x10,137,0x0089,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 22/256 字）
+写,0x10,138,0x008A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 23/256 字）
+写,0x10,139,0x008B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 24/256 字）
+写,0x10,140,0x008C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 25/256 字）
+写,0x10,141,0x008D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 26/256 字）
+写,0x10,142,0x008E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 27/256 字）
+写,0x10,143,0x008F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 28/256 字）
+写,0x10,144,0x0090,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 29/256 字）
+写,0x10,145,0x0091,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 30/256 字）
+写,0x10,146,0x0092,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 31/256 字）
+写,0x10,147,0x0093,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 32/256 字）
+写,0x10,148,0x0094,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 33/256 字）
+写,0x10,149,0x0095,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 34/256 字）
+写,0x10,150,0x0096,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 35/256 字）
+写,0x10,151,0x0097,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 36/256 字）
+写,0x10,152,0x0098,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 37/256 字）
+写,0x10,153,0x0099,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 38/256 字）
+写,0x10,154,0x009A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 39/256 字）
+写,0x10,155,0x009B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 40/256 字）
+写,0x10,156,0x009C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 41/256 字）
+写,0x10,157,0x009D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 42/256 字）
+写,0x10,158,0x009E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 43/256 字）
+写,0x10,159,0x009F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 44/256 字）
+写,0x10,160,0x00A0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 45/256 字）
+写,0x10,161,0x00A1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 46/256 字）
+写,0x10,162,0x00A2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 47/256 字）
+写,0x10,163,0x00A3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 48/256 字）
+写,0x10,164,0x00A4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 49/256 字）
+写,0x10,165,0x00A5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 50/256 字）
+写,0x10,166,0x00A6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 51/256 字）
+写,0x10,167,0x00A7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 52/256 字）
+写,0x10,168,0x00A8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 53/256 字）
+写,0x10,169,0x00A9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 54/256 字）
+写,0x10,170,0x00AA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 55/256 字）
+写,0x10,171,0x00AB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 56/256 字）
+写,0x10,172,0x00AC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 57/256 字）
+写,0x10,173,0x00AD,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 58/256 字）
+写,0x10,174,0x00AE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 59/256 字）
+写,0x10,175,0x00AF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 60/256 字）
+写,0x10,176,0x00B0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 61/256 字）
+写,0x10,177,0x00B1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 62/256 字）
+写,0x10,178,0x00B2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 63/256 字）
+写,0x10,179,0x00B3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 64/256 字）
+写,0x10,180,0x00B4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 65/256 字）
+写,0x10,181,0x00B5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 66/256 字）
+写,0x10,182,0x00B6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 67/256 字）
+写,0x10,183,0x00B7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 68/256 字）
+写,0x10,184,0x00B8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 69/256 字）
+写,0x10,185,0x00B9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 70/256 字）
+写,0x10,186,0x00BA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 71/256 字）
+写,0x10,187,0x00BB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 72/256 字）
+写,0x10,188,0x00BC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 73/256 字）
+写,0x10,189,0x00BD,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 74/256 字）
+写,0x10,190,0x00BE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 75/256 字）
+写,0x10,191,0x00BF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 76/256 字）
+写,0x10,192,0x00C0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 77/256 字）
+写,0x10,193,0x00C1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 78/256 字）
+写,0x10,194,0x00C2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 79/256 字）
+写,0x10,195,0x00C3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 80/256 字）
+写,0x10,196,0x00C4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 81/256 字）
+写,0x10,197,0x00C5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 82/256 字）
+写,0x10,198,0x00C6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 83/256 字）
+写,0x10,199,0x00C7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 84/256 字）
+写,0x10,200,0x00C8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 85/256 字）
+写,0x10,201,0x00C9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 86/256 字）
+写,0x10,202,0x00CA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 87/256 字）
+写,0x10,203,0x00CB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 88/256 字）
+写,0x10,204,0x00CC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 89/256 字）
+写,0x10,205,0x00CD,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 90/256 字）
+写,0x10,206,0x00CE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 91/256 字）
+写,0x10,207,0x00CF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 92/256 字）
+写,0x10,208,0x00D0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 93/256 字）
+写,0x10,209,0x00D1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 94/256 字）
+写,0x10,210,0x00D2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 95/256 字）
+写,0x10,211,0x00D3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 96/256 字）
+写,0x10,212,0x00D4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 97/256 字）
+写,0x10,213,0x00D5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 98/256 字）
+写,0x10,214,0x00D6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 99/256 字）
+写,0x10,215,0x00D7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 100/256 字）
+写,0x10,216,0x00D8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 101/256 字）
+写,0x10,217,0x00D9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 102/256 字）
+写,0x10,218,0x00DA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 103/256 字）
+写,0x10,219,0x00DB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 104/256 字）
+写,0x10,220,0x00DC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 105/256 字）
+写,0x10,221,0x00DD,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 106/256 字）
+写,0x10,222,0x00DE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 107/256 字）
+写,0x10,223,0x00DF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 108/256 字）
+写,0x10,224,0x00E0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 109/256 字）
+写,0x10,225,0x00E1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 110/256 字）
+写,0x10,226,0x00E2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 111/256 字）
+写,0x10,227,0x00E3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 112/256 字）
+写,0x10,228,0x00E4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 113/256 字）
+写,0x10,229,0x00E5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 114/256 字）
+写,0x10,230,0x00E6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 115/256 字）
+写,0x10,231,0x00E7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 116/256 字）
+写,0x10,232,0x00E8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 117/256 字）
+写,0x10,233,0x00E9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 118/256 字）
+写,0x10,234,0x00EA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 119/256 字）
+写,0x10,235,0x00EB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 120/256 字）
+写,0x10,236,0x00EC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 121/256 字）
+写,0x10,237,0x00ED,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 122/256 字）
+写,0x10,238,0x00EE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 123/256 字）
+写,0x10,239,0x00EF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 124/256 字）
+写,0x10,240,0x00F0,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 125/256 字）
+写,0x10,241,0x00F1,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 126/256 字）
+写,0x10,242,0x00F2,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 127/256 字）
+写,0x10,243,0x00F3,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 128/256 字）
+写,0x10,244,0x00F4,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 129/256 字）
+写,0x10,245,0x00F5,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 130/256 字）
+写,0x10,246,0x00F6,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 131/256 字）
+写,0x10,247,0x00F7,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 132/256 字）
+写,0x10,248,0x00F8,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 133/256 字）
+写,0x10,249,0x00F9,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 134/256 字）
+写,0x10,250,0x00FA,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 135/256 字）
+写,0x10,251,0x00FB,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 136/256 字）
+写,0x10,252,0x00FC,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 137/256 字）
+写,0x10,253,0x00FD,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 138/256 字）
+写,0x10,254,0x00FE,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 139/256 字）
+写,0x10,255,0x00FF,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 140/256 字）
+写,0x10,256,0x0100,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 141/256 字）
+写,0x10,257,0x0101,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 142/256 字）
+写,0x10,258,0x0102,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 143/256 字）
+写,0x10,259,0x0103,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 144/256 字）
+写,0x10,260,0x0104,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 145/256 字）
+写,0x10,261,0x0105,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 146/256 字）
+写,0x10,262,0x0106,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 147/256 字）
+写,0x10,263,0x0107,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 148/256 字）
+写,0x10,264,0x0108,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 149/256 字）
+写,0x10,265,0x0109,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 150/256 字）
+写,0x10,266,0x010A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 151/256 字）
+写,0x10,267,0x010B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 152/256 字）
+写,0x10,268,0x010C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 153/256 字）
+写,0x10,269,0x010D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 154/256 字）
+写,0x10,270,0x010E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 155/256 字）
+写,0x10,271,0x010F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 156/256 字）
+写,0x10,272,0x0110,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 157/256 字）
+写,0x10,273,0x0111,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 158/256 字）
+写,0x10,274,0x0112,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 159/256 字）
+写,0x10,275,0x0113,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 160/256 字）
+写,0x10,276,0x0114,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 161/256 字）
+写,0x10,277,0x0115,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 162/256 字）
+写,0x10,278,0x0116,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 163/256 字）
+写,0x10,279,0x0117,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 164/256 字）
+写,0x10,280,0x0118,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 165/256 字）
+写,0x10,281,0x0119,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 166/256 字）
+写,0x10,282,0x011A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 167/256 字）
+写,0x10,283,0x011B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 168/256 字）
+写,0x10,284,0x011C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 169/256 字）
+写,0x10,285,0x011D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 170/256 字）
+写,0x10,286,0x011E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 171/256 字）
+写,0x10,287,0x011F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 172/256 字）
+写,0x10,288,0x0120,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 173/256 字）
+写,0x10,289,0x0121,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 174/256 字）
+写,0x10,290,0x0122,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 175/256 字）
+写,0x10,291,0x0123,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 176/256 字）
+写,0x10,292,0x0124,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 177/256 字）
+写,0x10,293,0x0125,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 178/256 字）
+写,0x10,294,0x0126,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 179/256 字）
+写,0x10,295,0x0127,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 180/256 字）
+写,0x10,296,0x0128,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 181/256 字）
+写,0x10,297,0x0129,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 182/256 字）
+写,0x10,298,0x012A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 183/256 字）
+写,0x10,299,0x012B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 184/256 字）
+写,0x10,300,0x012C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 185/256 字）
+写,0x10,301,0x012D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 186/256 字）
+写,0x10,302,0x012E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 187/256 字）
+写,0x10,303,0x012F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 188/256 字）
+写,0x10,304,0x0130,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 189/256 字）
+写,0x10,305,0x0131,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 190/256 字）
+写,0x10,306,0x0132,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 191/256 字）
+写,0x10,307,0x0133,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 192/256 字）
+写,0x10,308,0x0134,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 193/256 字）
+写,0x10,309,0x0135,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 194/256 字）
+写,0x10,310,0x0136,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 195/256 字）
+写,0x10,311,0x0137,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 196/256 字）
+写,0x10,312,0x0138,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 197/256 字）
+写,0x10,313,0x0139,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 198/256 字）
+写,0x10,314,0x013A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 199/256 字）
+写,0x10,315,0x013B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 200/256 字）
+写,0x10,316,0x013C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 201/256 字）
+写,0x10,317,0x013D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 202/256 字）
+写,0x10,318,0x013E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 203/256 字）
+写,0x10,319,0x013F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 204/256 字）
+写,0x10,320,0x0140,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 205/256 字）
+写,0x10,321,0x0141,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 206/256 字）
+写,0x10,322,0x0142,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 207/256 字）
+写,0x10,323,0x0143,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 208/256 字）
+写,0x10,324,0x0144,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 209/256 字）
+写,0x10,325,0x0145,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 210/256 字）
+写,0x10,326,0x0146,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 211/256 字）
+写,0x10,327,0x0147,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 212/256 字）
+写,0x10,328,0x0148,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 213/256 字）
+写,0x10,329,0x0149,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 214/256 字）
+写,0x10,330,0x014A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 215/256 字）
+写,0x10,331,0x014B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 216/256 字）
+写,0x10,332,0x014C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 217/256 字）
+写,0x10,333,0x014D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 218/256 字）
+写,0x10,334,0x014E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 219/256 字）
+写,0x10,335,0x014F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 220/256 字）
+写,0x10,336,0x0150,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 221/256 字）
+写,0x10,337,0x0151,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 222/256 字）
+写,0x10,338,0x0152,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 223/256 字）
+写,0x10,339,0x0153,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 224/256 字）
+写,0x10,340,0x0154,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 225/256 字）
+写,0x10,341,0x0155,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 226/256 字）
+写,0x10,342,0x0156,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 227/256 字）
+写,0x10,343,0x0157,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 228/256 字）
+写,0x10,344,0x0158,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 229/256 字）
+写,0x10,345,0x0159,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 230/256 字）
+写,0x10,346,0x015A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 231/256 字）
+写,0x10,347,0x015B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 232/256 字）
+写,0x10,348,0x015C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 233/256 字）
+写,0x10,349,0x015D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 234/256 字）
+写,0x10,350,0x015E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 235/256 字）
+写,0x10,351,0x015F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 236/256 字）
+写,0x10,352,0x0160,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 237/256 字）
+写,0x10,353,0x0161,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 238/256 字）
+写,0x10,354,0x0162,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 239/256 字）
+写,0x10,355,0x0163,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 240/256 字）
+写,0x10,356,0x0164,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 241/256 字）
+写,0x10,357,0x0165,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 242/256 字）
+写,0x10,358,0x0166,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 243/256 字）
+写,0x10,359,0x0167,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 244/256 字）
+写,0x10,360,0x0168,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 245/256 字）
+写,0x10,361,0x0169,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 246/256 字）
+写,0x10,362,0x016A,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 247/256 字）
+写,0x10,363,0x016B,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 248/256 字）
+写,0x10,364,0x016C,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 249/256 字）
+写,0x10,365,0x016D,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 250/256 字）
+写,0x10,366,0x016E,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 251/256 字）
+写,0x10,367,0x016F,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 252/256 字）
+写,0x10,368,0x0170,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 253/256 字）
+写,0x10,369,0x0171,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 254/256 字）
+写,0x10,370,0x0172,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 255/256 字）
+写,0x10,371,0x0173,Reserved,"Reserved (512 bytes, regs 116–371)",保留（第 256/256 字）
