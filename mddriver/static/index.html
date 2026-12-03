@@ -126,12 +126,16 @@
           </dl>
 
           <form id="start-form" novalidate>
-            <div class="field">
-              <label for="route-value">路由值</label>
-              <p class="field-help" id="route-help">填写用于机器人任务分支判断的整数。</p>
-              <input id="route-value" name="route_value" type="number" min="-2147483648" max="2147483647" step="1" required autocomplete="off" aria-describedby="route-help route-error" disabled>
-              <p class="field-error" id="route-error" role="alert" hidden></p>
+            <div class="route-list-header">
+              <div>
+                <span class="route-list-title">启动路由值列表</span>
+                <p class="field-help" id="route-help">启动时随工程 ID 一起写入以下 IO 参数，直接填写通道编号（如 int 1、bool 1、float 0），自动映射到 Modbus 地址。</p>
+              </div>
+              <button id="add-route-button" class="button refresh-button" type="button" disabled>+ 添加路由值</button>
             </div>
+            <div id="route-items-list" class="route-items-list"></div>
+            <p class="field-error" id="route-error" role="alert" hidden></p>
+
             <label class="confirmation" id="confirmation" hidden>
               <input id="confirmed" type="checkbox">
               <span id="confirmation-text">我已核对现场，确认执行清错、电机使能、方案确认、允许运动和启动。</span>
@@ -143,17 +147,60 @@
           </form>
         </section>
 
+        <section class="card manual-write-card" id="manual-write-card" aria-labelledby="manual-write-title">
+          <div class="section-heading">
+            <h2 id="manual-write-title">手动写入 IO</h2>
+            <p>TCP 已连接时可随时向指定编号的 int（IntIn 0–15）、bool（BitIn 0–255）或 float（FloatIn 0–31）写入任意值，自动映射 Modbus 地址，不触发启动握手。</p>
+          </div>
+          <form id="manual-write-form" novalidate>
+            <div class="manual-write-grid">
+              <div class="field">
+                <label for="manual-write-type">数据类型</label>
+                <select id="manual-write-type" name="type" disabled>
+                  <option value="int">int（IntIn 0–15）</option>
+                  <option value="bool">bool（BitIn 0–255）</option>
+                  <option value="float">float（FloatIn 0–31）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="manual-write-address" id="manual-write-address-label">IntIn 编号</label>
+                <input id="manual-write-address" name="index" type="number" value="3" min="0" max="15" step="1" required autocomplete="off" disabled>
+              </div>
+              <div class="field">
+                <label for="manual-write-value">写入值</label>
+                <input id="manual-write-value" name="value" type="number" step="1" placeholder="输入整数" autocomplete="off" disabled>
+                <select id="manual-write-bool" name="bool_value" hidden disabled>
+                  <option value="true">True (1 / ON)</option>
+                  <option value="false">False (0 / OFF)</option>
+                </select>
+              </div>
+            </div>
+            <p class="field-help" id="manual-write-address-help"></p>
+            <div class="settings-actions">
+              <button id="manual-write-button" class="button refresh-button" type="submit" disabled>发送写入</button>
+              <p class="connection-message settings-message" id="manual-write-message" role="status" hidden></p>
+            </div>
+          </form>
+          <div id="manual-write-history" class="manual-write-history" hidden>
+            <table class="register-table">
+              <caption>最近手动写入记录</caption>
+              <thead><tr><th scope="col">时间</th><th scope="col">功能码</th><th scope="col">目标 IO</th><th scope="col">类型与值</th><th scope="col">报文数据</th><th scope="col">结果</th></tr></thead>
+              <tbody id="manual-write-rows"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="card results-card" aria-labelledby="result-title">
           <div class="section-heading"><h2 id="result-title">执行结果</h2></div>
           <p id="result-message" class="result-message" data-state="idle" role="status" aria-live="polite">发起启动后，这里会显示执行步骤和结果。</p>
           <ol id="result-steps" class="result-steps" hidden></ol>
           <div id="register-write-log" hidden>
             <table class="register-table" aria-describedby="register-write-note">
-              <caption>本次启动的保持寄存器写入记录（FC10）</caption>
-              <thead><tr><th scope="col">经过时间（ms）</th><th scope="col">HR 地址</th><th scope="col">写入字（十六进制）</th><th scope="col">写应答</th></tr></thead>
+              <caption>本次启动的寄存器 / 线圈写入记录（FC10 / FC05）</caption>
+              <thead><tr><th scope="col">经过时间（ms）</th><th scope="col">地址</th><th scope="col">写入字（十六进制）</th><th scope="col">写应答</th></tr></thead>
               <tbody id="register-write-rows"></tbody>
             </table>
-            <p class="field-help" id="register-write-note">写应答核对起始地址和字数。实际输入见 Elements，执行状态见机器人反馈。</p>
+            <p class="field-help" id="register-write-note">写应答核对起始地址和字数/状态。实际输入见 Elements，执行状态见机器人反馈。</p>
           </div>
         </section>
       </div>

@@ -59,6 +59,10 @@ class AgvError(Exception):
     """Communication or SDK failure while talking to the AGV."""
 
 
+class AgvDispatchUnknown(AgvError):
+    """The navigation request may have reached the AGV."""
+
+
 class AgvRejected(Exception):
     """Safety interlock, validation, or controller-side rejection."""
 
@@ -113,6 +117,19 @@ def parse_target_stations(raw: object) -> tuple[str, ...]:
     if len(raw) > 16:
         raise ValueError("单次路径最多支持 16 个目标站点")
     return tuple(_validate_station_name(item, "目标站点 ID") for item in raw)
+
+
+def validate_navigation_options(max_speed: object, angle: object, method: object) -> None:
+    if max_speed is not None and (
+        type(max_speed) not in (int, float) or not 0.05 <= max_speed <= 3.0
+    ):
+        raise ValueError("最大线速度必须在 0.05–3.0 m/s 之间")
+    if angle is not None and (
+        type(angle) not in (int, float) or not -2 * math.pi <= angle <= 2 * math.pi
+    ):
+        raise ValueError("目标朝向角必须在 −6.28 至 6.28 rad 之间")
+    if method not in (None, "", "forward", "backward"):
+        raise ValueError("行驶方向仅支持 forward 或 backward")
 
 
 @dataclass(frozen=True)
@@ -567,31 +584,14 @@ class AgvController:
         angle: float | None = None,
         method: str | None = None,
     ) -> dict:
-        targets = parse_target_stations(list(target_ids))
+        targets = parse_target_stations(list(target_ids) if isinstance(target_ids, tuple) else target_ids)
         cleaned_source: str | None = None
         if source_id is not None and source_id != "":
             cleaned_source = _validate_station_name(source_id, "起始站点 ID")
-        if max_speed is not None:
-            if (
-                type(max_speed) not in (int, float)
-                or not math.isfinite(max_speed)
-                or not (0.05 <= float(max_speed) <= 3.0)
-            ):
-                raise ValueError("最大线速度必须在 0.05–3.0 m/s 之间")
-            max_speed = float(max_speed)
-        if angle is not None:
-            if (
-                type(angle) not in (int, float)
-                or not math.isfinite(angle)
-                or abs(float(angle)) > 2 * math.pi
-            ):
-                raise ValueError("目标朝向角必须在 −6.28 至 6.28 rad 之间")
-            angle = float(angle)
-        if method is not None and method != "":
-            if method not in ("forward", "backward"):
-                raise ValueError("行驶方向仅支持 forward 或 backward")
-        else:
-            method = None
+        validate_navigation_options(max_speed, angle, method)
+        max_speed = float(max_speed) if max_speed is not None else None
+        angle = float(angle) if angle is not None else None
+        method = method or None
 
         if not self._lock.acquire(blocking=False):
             raise AgvRejected("已有 AGV 操作进行中")
@@ -654,7 +654,7 @@ class AgvController:
                     ) from exc
                 self._safe_disconnect(client)
                 self._client = None
-                raise AgvError(
+                raise AgvDispatchUnknown(
                     f"发送 AGV 站点导航指令失败：{_error_text(exc)}"
                 ) from exc
 
@@ -696,7 +696,7 @@ class AgvController:
             "cancel": ("取消导航", lambda c: c.cancel_navigation()),
             "clear_errors": ("清除错误", lambda c: c.clear_errors()),
         }
-        if action not in actions:
+        if not isinstance(action, str) or action not in actions:
             raise ValueError("不支持的 AGV 控制动作")
         label, invoker = actions[action]
 

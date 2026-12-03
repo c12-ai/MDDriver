@@ -26,10 +26,11 @@ from mddriver.config import (
 
 
 class _FlexivModel:
-    def __init__(self, config: RobotConfig, run_seconds: float):
+    def __init__(self, config: RobotConfig, run_seconds: float, plans_without_route: tuple[int, ...]):
         self.route_address = config.route_address
         self.input_int_base = config.input_int_base
         self.run_seconds = run_seconds
+        self.plans_without_route = plans_without_route
         self._inputs = config.inputs
         self._outputs = config.outputs
         self.emergency_healthy = True
@@ -42,10 +43,13 @@ class _FlexivModel:
         self.plan_id = 0
         self.last_route: int | None = None
         self.control_word = 0
+        self.coils: dict[int, bool] = {}
+        self.holding_writes: dict[int, tuple[int, ...]] = {}
         self.reads: list[tuple[int, int, int]] = []
         self.write_log: list[tuple[int, int, tuple[int, ...]]] = []
         self._pending_plan_id: int | None = None
         self._pending_route: int | None = None
+        self._pending_custom_route = False
         self._plan_confirmed = False
         self._running_until: float | None = None
         self._lock = threading.Lock()
@@ -89,12 +93,13 @@ class _FlexivModel:
 
     def write_holding(self, address: int, words: tuple[int, ...]) -> ExcCodes | None:
         control = CONTROL_ADDRESS <= address < CONTROL_ADDRESS + 16 and len(words) == 1
-        integer = address in (self.input_int_base, self.route_address) and len(words) == 2
-        if not (control or integer):
+        two_word = 0 <= address <= 370 and len(words) == 2
+        if not (control or two_word):
             return ExcCodes.ILLEGAL_ADDRESS
         with self._lock:
             self._finish_if_due()
             self.write_log.append((0x10, address, words))
+            self.holding_writes[address] = words
             if control:
                 shift = 16 * (address - CONTROL_ADDRESS)
                 previous = self.control_word >> shift & 0xffff
@@ -105,8 +110,34 @@ class _FlexivModel:
                         self._rise(shift + bit)
             elif address == self.input_int_base:
                 self._pending_plan_id = _signed_dint(words)
-            else:
+            elif address == self.route_address:
                 self._pending_route = _signed_dint(words)
+                self._pending_custom_route = True
+            else:
+                self._pending_custom_route = True
+
+    def read_coils(self, address: int, count: int) -> list[bool] | ExcCodes:
+        if count <= 0 or address < 0 or address + count > 0x10000:
+            return ExcCodes.ILLEGAL_ADDRESS
+        with self._lock:
+            self._finish_if_due()
+            return [self.coils.get(address + offset, False) for offset in range(count)]
+
+    def write_coil(self, address: int, value: bool) -> ExcCodes | None:
+        if not 0 <= address <= 0xFFFF:
+            return ExcCodes.ILLEGAL_ADDRESS
+        with self._lock:
+            self._finish_if_due()
+            flag = bool(value)
+            self.write_log.append((0x05, address, (1 if flag else 0,)))
+            self.coils[address] = flag
+            self._pending_custom_route = True
+            if 64 <= address < 320:
+                bit = address - 64
+                if flag:
+                    self.control_word |= 1 << bit
+                else:
+                    self.control_word &= ~(1 << bit)
 
     def _rise(self, address: int) -> None:
         if not self.emergency_healthy or not self.remote:
@@ -121,12 +152,16 @@ class _FlexivModel:
             self.program_request = True
         if not self.motor_on:
             return
+        has_route = (
+            self._pending_route is not None or self._pending_custom_route
+            or self._pending_plan_id in self.plans_without_route
+        )
         if (
             address == inputs.validate
             and self.program_request
             and self._pending_plan_id is not None
             and self._pending_plan_id > 0
-            and self._pending_route is not None
+            and has_route
         ):
             self.plan_id = self._pending_plan_id
             self._plan_confirmed = True
@@ -134,7 +169,7 @@ class _FlexivModel:
             address == inputs.start
             and self.control_word & (1 << inputs.allow_move)
             and self._plan_confirmed
-            and self._pending_route is not None
+            and has_route
         ):
             self.last_route = self._pending_route
             self.program_request = False
@@ -146,6 +181,7 @@ class _FlexivModel:
             self.program_request = self.motor_on
             self._pending_plan_id = None
             self._pending_route = None
+            self._pending_custom_route = False
             self._plan_confirmed = False
 
 
@@ -164,11 +200,15 @@ class _FlexivContext(ModbusDeviceContext):
         # Keep the PDU address unchanged, as the Flexiv mapping is zero-based.
         if func_code == 0x03:
             return self.model.read_holding(address, count)
+        if func_code in (0x01, 0x05):
+            return self.model.read_coils(address, count)
         return ExcCodes.ILLEGAL_FUNCTION
 
     def setValues(self, func_code: int, address: int, values: list[int]):
         if func_code == 0x10:
             return self.model.write_holding(address, tuple(values))
+        if func_code == 0x05 and len(values) == 1:
+            return self.model.write_coil(address, bool(values[0]))
         return ExcCodes.ILLEGAL_FUNCTION
 
 
@@ -187,6 +227,7 @@ class FlexivSimulator:
         *,
         inputs: Inputs = Inputs(),
         outputs: Outputs = Outputs(),
+        plans_without_route: tuple[int, ...] = (),
     ):
         if not 2 <= route_index <= INPUT_INT_COUNT - 1:
             raise ValueError(f"模拟路由索引必须是 2 至 {INPUT_INT_COUNT - 1}")
@@ -195,6 +236,7 @@ class FlexivSimulator:
         self.model = _FlexivModel(
             RobotConfig(route_index=route_index, inputs=inputs, outputs=outputs),
             run_seconds,
+            plans_without_route,
         )
         self._server: _RunningServer | None = None
         self._thread: threading.Thread | None = None

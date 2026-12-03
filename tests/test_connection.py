@@ -37,6 +37,45 @@ class InputIntegerBaseTests(unittest.TestCase):
         self.assertEqual((config.input_int_base, config.route_address), (20, 50))
 
 
+class ManagedBindingTests(unittest.TestCase):
+    def test_wildcard_uses_the_socket_address_for_host_and_origin_checks(self):
+        server = self.enterContext(WebServer(0, managed=True, listen="0.0.0.0"))
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        address = f"127.0.0.1:{server.server_port}"
+        self.assertEqual(server.server_address[0], "0.0.0.0")
+        for method, host, origin, expected in (
+            ("GET", address, None, 200),
+            ("GET", f"localhost:{server.server_port}", None, 200),
+            ("GET", f"0.0.0.0:{server.server_port}", None, 403),
+            ("GET", "foreign.test", None, 403),
+            ("POST", address, f"http://{address}", 409),
+            ("POST", address, None, 409),
+            ("POST", address, "http://foreign.test", 403),
+        ):
+            with self.subTest(method=method, host=host, origin=origin):
+                request = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                headers = {"Host": host}
+                if origin is not None:
+                    headers["Origin"] = origin
+                try:
+                    if method == "POST":
+                        headers["Content-Type"] = "application/json"
+                        request.request(method, "/api/programs/start", "{}", headers)
+                    else:
+                        request.request(method, "/api/health", headers=headers)
+                    response = request.getresponse()
+                    self.assertEqual(response.status, expected)
+                finally:
+                    request.close()
+
+    def test_wildcard_requires_managed_mode(self):
+        with self.assertRaisesRegex(ValueError, "全部接口监听须启用流程 API"):
+            WebServer(0, listen="0.0.0.0")
+
+
 class ConnectionTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("mddriver.modbus.sleep"))
@@ -639,3 +678,106 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(self.robot.model.plan_id, 22)
             self.assertEqual(self.robot.model.last_route, 99)
             self.assertEqual(len(opened), 1)
+
+    def test_web_multi_route_start_and_manual_arbitrary_address_writes(self):
+        import struct
+
+        initial_id = self.configuration()["connection_id"]
+        # Connect read-only (exclusive_control_word=False); manual write works on connected TCP
+        code, connected = self.request(
+            "/api/connection",
+            {"host": "127.0.0.1", "port": self.robot.port, "connection_id": initial_id},
+        )
+        self.assertEqual(code, 200, connected)
+        active = connected["config"]
+        self.assertTrue(active["manual_write_allowed"])
+
+        # Manual write int 1 -> IntIn1 (HR 22-23)
+        code, res_int = self.request(
+            "/api/write",
+            {"type": "int", "index": 1, "value": -12345, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 200, res_int)
+        self.assertEqual(res_int["write"]["function"], "FC10")
+        self.assertEqual(res_int["write"]["index"], 1)
+        self.assertEqual(res_int["write"]["io_name"], "IntIn1")
+        self.assertEqual(res_int["write"]["address"], 22)
+        self.assertEqual(
+            self.robot.model.holding_writes[22],
+            (-12345 & 0xFFFF, (-12345 >> 16) & 0xFFFF),
+        )
+
+        # Manual write float 2 -> FloatIn2 (HR 56-57)
+        code, res_float = self.request(
+            "/api/write",
+            {"type": "float", "index": 2, "value": 3.25, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 200, res_float)
+        self.assertEqual(res_float["write"]["function"], "FC10")
+        self.assertEqual(res_float["write"]["io_name"], "FloatIn2")
+        self.assertEqual(
+            self.robot.model.holding_writes[56],
+            struct.unpack("<HH", struct.pack("<f", 3.25)),
+        )
+
+        # Manual write bool 1 -> BitIn1 (FC05 coil 65)
+        code, res_bool = self.request(
+            "/api/write",
+            {"type": "bool", "index": 1, "value": True, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 200, res_bool)
+        self.assertEqual(res_bool["write"]["function"], "FC05")
+        self.assertEqual(res_bool["write"]["index"], 1)
+        self.assertEqual(res_bool["write"]["io_name"], "BitIn1")
+        self.assertEqual(res_bool["write"]["address"], 65)
+        self.assertTrue(self.robot.model.coils[65])
+
+        # Raw address payload remains supported for direct API callers
+        code, res_raw = self.request(
+            "/api/write",
+            {"type": "bool", "address": 75, "value": False, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 200, res_raw)
+        self.assertEqual(res_raw["write"]["io_name"], "BitIn11")
+        self.assertFalse(self.robot.model.coils[75])
+
+        # Invalid manual write (wrong value type or out-of-range index) rejected with 400
+        code, bad_write = self.request(
+            "/api/write",
+            {"type": "int", "index": 1, "value": True, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 400, bad_write)
+        code, bad_index = self.request(
+            "/api/write",
+            {"type": "int", "index": 16, "value": 1, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 400, bad_index)
+
+        # Enable start control via /api/settings and start with logical IO index routes
+        code, enabled = self.request(
+            "/api/settings",
+            {"exclusive_control_word": True, "plan_id": 15, "connection_id": active["connection_id"]},
+        )
+        self.assertEqual(code, 200, enabled)
+        active = enabled["config"]
+        code, started = self.request(
+            "/api/start",
+            {
+                "routes": [
+                    {"type": "int", "index": 4, "value": 7},
+                    {"type": "float", "index": 0, "value": -2.5},
+                    {"type": "bool", "index": 26, "value": True},
+                ],
+                "confirmed": True,
+                "connection_id": active["connection_id"],
+            },
+        )
+        self.assertEqual(code, 200, started)
+        self.assertEqual(started["outcome"], "started")
+        self.assertEqual(self.robot.model.plan_id, 15)
+        self.assertEqual(self.robot.model.last_route, 7)
+        self.assertEqual(
+            self.robot.model.holding_writes[52],
+            struct.unpack("<HH", struct.pack("<f", -2.5)),
+        )
+        self.assertTrue(self.robot.model.coils[90])

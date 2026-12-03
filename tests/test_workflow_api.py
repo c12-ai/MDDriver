@@ -1,0 +1,307 @@
+import json
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from threading import Event, Thread
+from time import monotonic, sleep
+from unittest.mock import patch
+
+from mddriver.agv import AgvConfig, AgvController, sdk_available
+from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, RobotConfig
+from mddriver.robot import RobotController
+from mddriver.web import RequestHandler, WebServer
+from tests.modbus_peer import FlexivSimulator
+from tests.seer_peer import SeerSimulator
+
+
+@unittest.skipUnless(sdk_available(), "flexiv_amr SDK wheel is not installed")
+class WorkflowApiTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("mddriver.modbus.sleep"))
+        self.robot = self.enterContext(FlexivSimulator(
+            route_index=2, run_seconds=0.4, plans_without_route=(1, 2),
+        ))
+        self.vehicle = self.enterContext(SeerSimulator())
+        config = RobotConfig(port=self.robot.port, route_index=2, exclusive_control_word=True)
+        agv_config = AgvConfig(host="127.0.0.1", **self.vehicle.ports)
+        self.server = self.enterContext(WebServer(
+            0, RobotController(config), allow_start=True,
+            agv_controller=AgvController(agv_config), managed=True,
+        ))
+        worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.server.shutdown)
+        self.pool = self.enterContext(ThreadPoolExecutor())
+
+        self.robot_revision = self.request("/api/config")[1]["connection_id"]
+        self.agv_revision = self.request("/api/agv/config")[1]["connection_id"]
+        for path, name in (("/api/connection", "robot_revision"), ("/api/agv/connection", "agv_revision")):
+            code, body = self.request(path, {"host": "127.0.0.1", "connection_id": getattr(self, name)})
+            self.assertEqual(code, 200, body)
+            setattr(self, name, body["config"]["connection_id"])
+
+    def request(self, path, body=None, *, origin=None):
+        with_http = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if origin is not None:
+                headers["Origin"] = origin
+            if body is None:
+                with_http.request("GET", path)
+            else:
+                with_http.request("POST", path, json.dumps(body), headers)
+            response = with_http.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            with_http.close()
+
+    def start(self, program_id, int2=None):
+        return self.request("/api/programs/start", {
+            "confirmed": True, "connection_id": self.robot_revision,
+            "program_id": program_id, "int2": int2,
+        })
+
+    def navigate(self, station, **options):
+        return self.request("/api/agv/navigate", {
+            "confirmed": True, "connection_id": self.agv_revision,
+            "target_ids": [station], **options,
+        })
+
+    def wait_for_navigation(self):
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            if any(code == 3051 for code, _ in self.vehicle.model.commands):
+                return
+            sleep(0.01)
+        self.fail("AGV navigation was not sent")
+
+    def arrive(self, station):
+        model = self.vehicle.model
+        with model._lock:
+            model.last_station = model.current_station
+            model.current_station = station
+            model.task_status = 4
+            model.finished_path = [station]
+            model.unfinished_path = []
+            model.is_stop = True
+            model.vx = 0.0
+
+    def wait_for_program(self):
+        deadline = monotonic() + 2
+        while self.robot.model.running and monotonic() < deadline:
+            sleep(0.01)
+        self.assertFalse(self.robot.model.running)
+
+    def enqueue(self, kind, **parameters):
+        code, body = self.request("/api/tasks", {"kind": kind, "confirmed": True, **parameters})
+        self.assertEqual(code, 202, body)
+        return body["task"]["id"]
+
+    def queue_snapshot(self):
+        code, body = self.request("/api/tasks")
+        self.assertEqual(code, 200, body)
+        return body
+
+    def wait_for_queue(self, ready):
+        deadline = monotonic() + 6
+        while True:
+            view = self.queue_snapshot()
+            if ready(view):
+                return view
+            if monotonic() >= deadline:
+                self.fail(f"任务队列未达到预期状态：{view}")
+            sleep(0.02)
+
+    def test_robot_session_reads_periodically_without_browser_requests(self):
+        before = len(self.robot.model.reads)
+        deadline = monotonic() + 3.5
+        while len(self.robot.model.reads) < before + 2 and monotonic() < deadline:
+            sleep(0.02)
+        reads = self.robot.model.reads[before:]
+        self.assertGreaterEqual(len(reads), 2)
+        self.assertEqual(set(reads), {(0x03, STATUS_ADDRESS, STATUS_REGISTER_COUNT)})
+        self.assertEqual(self.robot.model.write_log, [])
+        self.assertEqual(self.request("/api/disconnect", {"connection_id": self.robot_revision})[0], 200)
+        after = len(self.robot.model.reads)
+        sleep(1.2)
+        self.assertEqual(len(self.robot.model.reads), after)
+
+    def test_queue_orders_cancels_and_pauses_without_interrupting_active_program(self):
+        self.robot.model.run_seconds = 1.3
+        self.assertEqual(self.queue_snapshot()["pending"], [])
+        self.assertEqual(self.request("/api/tasks/pause", {})[0], 200)
+        first = self.enqueue("program", program_id=4, int2=1, request_id="first")
+        self.assertEqual(first, self.enqueue("program", program_id=4, int2=1, request_id="first"))
+        discarded = self.enqueue("program", program_id=5, int2=1)
+        last = self.enqueue("program", program_id=8, int2=1)
+        before = [first, discarded, last]
+        self.assertEqual(self.request("/api/tasks/reorder", {
+            "task_ids": [first, last, discarded], "expected_order": before,
+        })[0], 200)
+        self.assertEqual(self.request("/api/tasks/reorder", {
+            "task_ids": before, "expected_order": before,
+        })[0], 409)
+        self.assertEqual(self.request("/api/tasks/cancel", {"task_id": discarded})[0], 200)
+        self.assertEqual(self.robot.model.write_log, [])
+        self.assertEqual(self.request("/api/tasks/resume", {})[0], 200)
+        self.wait_for_queue(lambda view: view["active"] and "等待完成反馈" in view["active"]["message"])
+        self.assertEqual(self.robot.model.plan_id, 4)
+        self.assertEqual(self.start(2)[0], 409)
+        self.assertEqual(self.request("/api/tasks/cancel", {"task_id": first})[0], 409)
+        self.assertEqual(self.request("/api/tasks/pause", {})[0], 200)
+        view = self.wait_for_queue(lambda view: view["active"] is None)
+        self.assertEqual([task["id"] for task in view["pending"]], [last])
+        self.assertEqual(view["history"][0]["id"], first)
+        self.assertEqual(view["history"][0]["state"], "completed")
+        self.assertEqual(self.request("/api/tasks/resume", {})[0], 200)
+        finished = self.wait_for_queue(lambda view: view["active"] is None and not view["pending"])
+        self.assertEqual([(task["id"], task["state"]) for task in finished["history"]], [
+            (last, "completed"), (first, "completed"), (discarded, "cancelled"),
+        ])
+        self.assertEqual([words[0] for addr, words in self.robot.model.writes if addr == 20], [4, 8])
+
+    def test_queue_waits_for_navigation_to_finish_before_starting_program(self):
+        driving = self.enqueue("navigate", target_ids=["LM4"])
+        program = self.enqueue("program", program_id=3, int2=2)
+        self.wait_for_navigation()
+        view = self.wait_for_queue(lambda view: view["active"] and "等待 AGV 到达" in view["active"]["message"])
+        self.assertEqual(view["active"]["id"], driving)
+        self.assertEqual([task["id"] for task in view["pending"]], [program])
+        self.assertEqual(self.robot.model.plan_id, 1)
+        self.arrive("LM4")
+        view = self.wait_for_queue(lambda view: len(view["history"]) == 2)
+        self.assertEqual([(task["id"], task["state"]) for task in view["history"]], [
+            (program, "completed"), (driving, "completed"),
+        ])
+        self.assertEqual(self.robot.model.plan_id, 3)
+        self.assertTrue(self.robot.model.control_word & (1 << 12))
+
+    def test_queue_holds_remaining_tasks_when_completion_is_unknown(self):
+        self.assertEqual(self.request("/api/tasks/pause", {})[0], 200)
+        first = self.enqueue("program", program_id=4, int2=1)
+        waiting = self.enqueue("program", program_id=5, int2=1)
+        with patch("mddriver.task_queue.QueueExecution._wait_for_program_completion", side_effect=TimeoutError("反馈超时")):
+            self.assertEqual(self.request("/api/tasks/resume", {})[0], 200)
+            view = self.wait_for_queue(lambda view: view["paused"])
+        self.assertEqual(view["pause_reason"], "反馈超时")
+        self.assertEqual(view["history"][0]["id"], first)
+        self.assertEqual(view["history"][0]["state"], "unknown")
+        self.assertEqual([task["id"] for task in view["pending"]], [waiting])
+        self.assertEqual([words[0] for addr, words in self.robot.model.writes if addr == 20], [4])
+
+    def test_routes_to_station_and_writes_calibration_flag(self):
+        future = self.pool.submit(self.start, 3, 2)
+        self.wait_for_navigation()
+        self.assertEqual(self.robot.model.plan_id, 1)
+        self.assertFalse(self.robot.model.running)
+        self.assertEqual(self.start(2)[0], 409)
+        self.arrive("LM4")
+        code, result = future.result(timeout=5)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["program_id"], 3)
+        self.assertTrue(result["bool12"])
+        self.assertEqual(self.robot.model.holding_writes[20], (3, 0))
+        self.assertEqual(self.robot.model.holding_writes[24], (2, 0))
+        self.assertTrue(self.robot.model.control_word & (1 << 12))
+        self.assertEqual(self.navigate("LM1")[0], 409)
+
+        self.wait_for_program()
+        code, result = self.start(10, 2)
+        self.assertEqual(code, 200, result)
+        self.assertFalse(result["bool12"])
+        self.assertFalse(self.robot.model.control_word & (1 << 12))
+        self.assertEqual(sum(code == 3051 for code, _ in self.vehicle.model.commands), 1)
+
+    def test_rechecks_station_after_navigation_before_target_start(self):
+        wait_for_arrival = RequestHandler._wait_for_arrival
+
+        def change_station_after_arrival(handler, trip):
+            wait_for_arrival(handler, trip)
+            model = self.vehicle.model
+            with model._lock:
+                model.current_station = "LM1"
+
+        with patch.object(RequestHandler, "_wait_for_arrival", change_station_after_arrival):
+            future = self.pool.submit(self.start, 3, 2)
+            self.wait_for_navigation()
+            self.arrive("LM4")
+            code, result = future.result(timeout=5)
+
+        self.assertEqual(code, 409, result)
+        self.assertIn("当前位置为 LM1", result["message"])
+        self.assertEqual(self.robot.model.holding_writes[20], (1, 0))
+
+    def test_direct_navigation_adds_idle_and_blocks_robot_while_moving(self):
+        self.assertEqual(self.navigate("LM4", max_speed="fast")[0], 400)
+        self.assertEqual(self.robot.model.write_log, [])
+        code, response = self.navigate("LM4")
+        self.assertEqual(code, 200, response)
+        self.assertEqual(response["outcome"], "dispatched")
+        self.assertEqual(self.robot.model.plan_id, 1)
+        self.assertFalse(self.robot.model.running)
+        self.assertEqual(self.start(2)[0], 409)
+        self.arrive("LM4")
+        code, result = self.start(2)
+        self.assertEqual(code, 200, result)
+        self.assertTrue(result["bool12"])
+
+    def test_idle_timeout_reports_feedback_and_rejects_concurrent_task(self):
+        self.robot.model.run_seconds = 20
+        waiting = Event()
+        release = Event()
+        wait_for_idle = RequestHandler._wait_for_idle
+
+        def wait_then_timeout(handler):
+            waiting.set()
+            self.assertTrue(release.wait(3))
+            with patch("mddriver.execution.monotonic", side_effect=[0, 121]):
+                return wait_for_idle(handler)
+
+        with patch.object(RequestHandler, "_wait_for_idle", wait_then_timeout):
+            future = self.pool.submit(self.navigate, "LM4")
+            try:
+                self.assertTrue(waiting.wait(3))
+                current = self.request("/api/tasks/current")[1]["task"]
+                self.assertIsNone(current["http_status"])
+                self.assertIn("等待机械臂 IDLE 完成", current["message"])
+                code, rejected = self.start(2)
+                self.assertEqual(code, 409, rejected)
+                self.assertIn(current["message"], rejected["message"])
+            finally:
+                release.set()
+            code, result = future.result(timeout=5)
+
+        self.assertEqual(code, 504, result)
+        self.assertIn("running=1", result["message"])
+        self.assertIn("request=0", result["message"])
+        current = self.request("/api/tasks/current")[1]["task"]
+        self.assertEqual(current["http_status"], 504)
+        self.assertEqual(current["message"], result["message"])
+        self.assertEqual(self.vehicle.model.commands, [])
+
+    def test_cancel_aborts_automatic_arrival_and_retains_calibration(self):
+        future = self.pool.submit(self.start, 3, 1)
+        self.wait_for_navigation()
+        code, response = self.request("/api/agv/control", {"connection_id": self.agv_revision, "action": "cancel"})
+        self.assertEqual(code, 200, response)
+        self.assertEqual(future.result(timeout=5)[0], 409)
+        self.assertEqual(self.robot.model.plan_id, 1)
+        code, response = self.start(2)
+        self.assertEqual(code, 200, response)
+        self.assertTrue(response["bool12"])
+
+    def test_catalog_and_program_guards(self):
+        programs = self.request("/api/programs")[1]["programs"]
+        plates = self.request("/api/plates")[1]["plates"]
+        self.assertEqual([program["program_id"] for program in programs], list(range(1, 12)))
+        self.assertEqual([plate["int2"] for plate in plates], list(range(1, 19)))
+        self.assertEqual([plate["int2"] for plate in plates if plate["rz_rotation"]], [13, 15, 17])
+        self.assertIsNone(plates[-1]["name"])
+        self.assertIsNone(plates[-1]["button"])
+        self.assertEqual(self.start(6, 4)[0], 400)
+        self.assertEqual(self.start(11, 18)[0], 400)
+        self.assertEqual(self.request("/api/start", {})[0], 403)
+        self.assertEqual(self.request("/api/agv/navigate", {}, origin="http://example.test")[0], 403)
+        self.assertEqual(self.robot.model.write_log, [])
+        self.assertEqual(self.vehicle.model.commands, [])

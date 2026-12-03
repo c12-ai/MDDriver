@@ -1,6 +1,6 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from threading import Lock
 from time import monotonic, sleep
 
@@ -10,6 +10,7 @@ from .config import (
     STATUS_ADDRESS,
     STATUS_REGISTER_COUNT,
     RobotConfig,
+    WriteItem,
     is_route_value,
 )
 from .modbus import ModbusClient, ModbusError, ModbusResponseError
@@ -205,23 +206,128 @@ class RobotController:
         finally:
             self._lock.release()
 
-    def start(self, route_value: int) -> dict:
-        if not is_route_value(route_value):
-            return _rejected("路由值必须是有符号 32 位整数")
+    def _validate_start_routes(
+        self, config: RobotConfig, route_items: tuple[WriteItem, ...]
+    ) -> str | None:
+        reserved_regs = {config.input_int_base, config.input_int_base + 1} | set(
+            config.control_addresses
+        )
+        reserved_bits = {
+            bit for bit in asdict(config.inputs).values() if bit is not None
+        }
+        for item in route_items:
+            if item.value_type in ("int", "float"):
+                span = {item.address, item.address + 1}
+                if span & reserved_regs:
+                    target = (
+                        f"{item.value_type} {item.io_index}（{item.io_name}，HR {item.address}–{item.address + 1}）"
+                        if item.io_name is not None
+                        else f"{item.value_type} 地址 HR {item.address}–{item.address + 1}"
+                    )
+                    return f"路由 {target} 与工程 ID 或握手控制字冲突"
+            else:
+                bit_index = item.bit_input_index
+                if bit_index is not None and bit_index in reserved_bits:
+                    return (
+                        f"路由 bool {bit_index}（BitIn{bit_index}，线圈 {item.address}）"
+                        "与启动握手控制位冲突"
+                    )
+        return None
+
+    def write_value(self, item: WriteItem) -> dict:
+        if not self._lock.acquire(blocking=False):
+            raise StartRejected("已有机器人操作进行中")
+        try:
+            if self.blocked_reason is not None:
+                raise StartRejected(self.blocked_reason)
+            started_at = monotonic()
+            with self._using_client() as client:
+                if item.value_type == "bool":
+                    function = "FC05"
+                    words = [1 if item.value else 0]
+                    client.write_single_coil(item.address, bool(item.value))
+                else:
+                    function = "FC10"
+                    encoded = item.to_words()
+                    words = list(encoded)
+                    client.write_holding(item.address, encoded)
+                elapsed_ms = round((monotonic() - started_at) * 1000)
+                status_dict: dict | None = None
+                try:
+                    status_dict = asdict(self._read(client))
+                except ModbusError:
+                    pass
+            addr_text = (
+                f"线圈 {item.address}"
+                if item.value_type == "bool"
+                else f"HR {item.address}–{item.address + 1}"
+            )
+            target_text = (
+                f"{item.value_type} {item.io_index}（{item.io_name} · {addr_text}）"
+                if item.io_name is not None
+                else addr_text
+            )
+            value_text = (
+                ("True (1)" if item.value else "False (0)")
+                if item.value_type == "bool"
+                else str(item.value)
+            )
+            return {
+                "ok": True,
+                "write": {
+                    "function": function,
+                    "type": item.value_type,
+                    "index": item.io_index,
+                    "io_name": item.io_name,
+                    "address": item.address,
+                    "value": item.value,
+                    "words": words,
+                    "label": item.label,
+                    "acknowledged": True,
+                    "elapsed_ms": elapsed_ms,
+                },
+                "message": f"已通过 {function} 向 {target_text} 写入 {value_text}。",
+                "status": status_dict,
+            }
+        finally:
+            self._lock.release()
+
+    def start(
+        self,
+        route_value: int | None = None,
+        *,
+        routes: Sequence[WriteItem] | None = None,
+        plan_id: int | None = None,
+    ) -> dict:
+        if plan_id is not None and (not is_route_value(plan_id) or plan_id < 1):
+            return _rejected("工程 ID 必须是正的 32 位整数")
+        if routes is None:
+            if not is_route_value(route_value):
+                return _rejected("路由值必须是有符号 32 位整数")
+            route_items: tuple[WriteItem, ...] = (
+                WriteItem("int", self.config.route_address, route_value),
+            )
+        else:
+            route_items = tuple(routes)
+            if not route_items:
+                return _rejected("请至少填写一条路由值")
         if not self._lock.acquire(blocking=False):
             return _rejected("已有启动握手进行中")
         try:
             if self.blocked_reason is not None:
                 return _rejected(self.blocked_reason)
-            return self._start(route_value)
+            config = self.config if plan_id is None else replace(self.config, plan_id=plan_id)
+            return self._start(config, route_items)
         finally:
             self._lock.release()
 
-    def _start(self, route_value: int) -> dict:
-        config = self.config
+    def _start(self, config: RobotConfig, route_items: tuple[WriteItem, ...]) -> dict:
         inputs = config.inputs
         if config.control_blocked_reason:
             return _rejected(config.control_blocked_reason)
+        conflict = self._validate_start_routes(config, route_items)
+        if conflict is not None:
+            return _rejected(conflict)
         clear_error = inputs.clear_error
         steps = [
             {"label": label, "state": "pending"}
@@ -265,15 +371,44 @@ class RobotController:
                     raise StartRejected(f"等待{description}超时")
                 sleep(min(config.poll_interval, remaining))
 
-        def write(address: int, words: tuple[int, ...]) -> None:
-            entry = {
+        def write(
+            address: int,
+            words: tuple[int, ...],
+            *,
+            value_type: str | None = None,
+            value: int | bool | float | None = None,
+            io_name: str | None = None,
+        ) -> None:
+            entry: dict = {
+                "function": "FC10",
                 "address": address,
                 "words": list(words),
                 "acknowledged": False,
                 "elapsed_ms": round((monotonic() - started_at) * 1000),
             }
+            if value_type is not None:
+                entry["type"] = value_type
+                entry["value"] = value
+            if io_name is not None:
+                entry["io_name"] = io_name
             register_writes.append(entry)
             client.write_holding(address, words)
+            entry["acknowledged"] = True
+
+        def write_coil(address: int, value: bool, *, io_name: str | None = None) -> None:
+            entry: dict = {
+                "function": "FC05",
+                "type": "bool",
+                "value": value,
+                "address": address,
+                "words": [1 if value else 0],
+                "acknowledged": False,
+                "elapsed_ms": round((monotonic() - started_at) * 1000),
+            }
+            if io_name is not None:
+                entry["io_name"] = io_name
+            register_writes.append(entry)
+            client.write_single_coil(address, value)
             entry["acknowledged"] = True
 
         def set_bit(bit: int, value: bool) -> None:
@@ -332,8 +467,35 @@ class RobotController:
                     wait_for("程序请求", lambda state: state.request, motor=True)
                     complete_step()
 
-                    write(config.input_int_base, _int32_words(config.plan_id))
-                    write(config.route_address, _int32_words(route_value))
+                    write(
+                        config.input_int_base,
+                        _int32_words(config.plan_id),
+                        value_type="int",
+                        value=config.plan_id,
+                        io_name="IntIn0",
+                    )
+                    for item in route_items:
+                        if item.value_type in ("int", "float"):
+                            write(
+                                item.address,
+                                item.to_words(),
+                                value_type=item.value_type,
+                                value=item.value,
+                                io_name=item.io_name,
+                            )
+                        else:
+                            bit_index = item.bit_input_index
+                            if (
+                                bit_index is not None
+                                and (CONTROL_ADDRESS + bit_index // 16) in control_words
+                            ):
+                                set_bit(bit_index, bool(item.value))
+                            else:
+                                write_coil(
+                                    item.address,
+                                    bool(item.value),
+                                    io_name=item.io_name,
+                                )
                     complete_step()
 
                     set_bit(inputs.validate, True)

@@ -236,6 +236,8 @@ sequenceDiagram
 
 ### 6.2 HTTP API 清单
 
+流程模式的设备接口、任务队列和联锁使用示例见 [README 的流程 API](README.md#流程-api)。此模式下，`/api/start` 和 `/api/write` 返回 403。
+
 | 分组 | 方法与路径 | 说明 |
 | --- | --- | --- |
 | **静态资源** | `GET /`, `/styles.css`, `/app.js` | 返回控制台页面与静态资产（`Cache-Control: no-store`） |
@@ -244,7 +246,8 @@ sequenceDiagram
 | **机械臂 · TCP 连接** | `POST /api/connection` | 建立或切换 Modbus TCP 会话（支持仅传 `host`/`port`，其余参数沿用当前或默认值） |
 | **机械臂 · 热更新参数** | `POST /api/settings` | 保持现有 TCP 连接不断开，热更新 `plan_id`/`route_index`/`unit_id`/`inputs`/`outputs`/`exclusive_control_word`（拒绝修改 IP/Port） |
 | **机械臂 · 断开** | `POST /api/disconnect` | 主动关闭 TCP 会话并保留当前运行参数 |
-| **机械臂 · 启动** | `POST /api/start` | 校验 `confirmed=true` 与有符号 32 位 `route_value`，执行 6 步启动握手 |
+| **机械臂 · 启动** | `POST /api/start` | 校验 `confirmed=true` 与多条路由值列表 `routes`（支持按逻辑通道编号 `index`：`int` `0–15` / `bool` `0–255` / `float` `0–31`，同时兼容原始 `address` 与旧版单 `route_value`），执行 6 步启动握手 |
+| **机械臂 · 手动写入** | `POST /api/write` | 保持 TCP 会话，按通道编号 `index`（或原始 `address`）向 `int`/`float`（FC10 写 2 字）或 `bool`（FC05 写单线圈）写入任意值，不触发启动握手（只读模式与未知态锁定下禁止） |
 | **AGV · 配置** | `GET /api/agv/config` | 返回 AGV SDK 可用性、连接状态、端口、超时与常用站点 |
 | **AGV · 状态** | `GET /api/agv/status` / `GET /api/agv/status?poll=1&connection_id=<id>` | 手动即时采样 / 1 秒共享自动轮询（位置、电量、急停、避障、导航等） |
 | **AGV · TCP 连接** | `POST /api/agv/connection` | 建立或切换 SEER 5 通道 TCP 连接并读取首帧遥测 |
@@ -255,8 +258,8 @@ sequenceDiagram
 
 ### 6.3 安全防护边界
 
-- **仅绑定回环地址**：`WebServer` 固定监听 `127.0.0.1:<port>`。
-- **Host / Origin 双校验**：所有 `GET`/`POST` 均校验单一 `Host` 头匹配 `127.0.0.1:<port>` 或 `localhost:<port>`；所有 `POST` 强制校验 `Origin: http://<host>` 与 `Content-Type: application/json`，并将请求体上限限制为 `4096` 字节。
+- **监听地址**。服务默认监听回环地址。流程 API 可监听指定 IPv4 并限制来源网段，也可使用 `0.0.0.0` 接受所有 IPv4 接口上的连接。
+- **Host 与 Origin 校验**。`GET` 和 `POST` 要求单一 `Host` 与请求到达的本机 IPv4 地址和端口匹配，通过 `127.0.0.1` 连接时也接受 `localhost`。`POST` 要求同源 `Origin`，流程 API 也接受程序客户端省略 `Origin`。请求使用 JSON，正文上限为 `8192` 字节。
 - **响应安全头**：所有响应统一注入 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`。
 
 ---

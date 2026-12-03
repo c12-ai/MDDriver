@@ -2,7 +2,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from mddriver.config import Outputs, RobotConfig
+from mddriver.config import Outputs, RobotConfig, WriteItem
 from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
 from tests.modbus_peer import FlexivSimulator
@@ -181,3 +181,41 @@ class StartupTests(unittest.TestCase):
             self.assertFalse(controller.read_status().running)
             self.assertFalse(controller.start(10)["ok"])
             self.assertEqual(simulator.model.write_log, previous_writes)
+
+    def test_multi_route_start_sends_int_float_and_bool_values(self):
+        import struct
+
+        with FlexivSimulator(run_seconds=30) as simulator:
+            controller = make_controller(simulator)
+            routes = [
+                WriteItem("int", 26, 42),
+                WriteItem("float", 52, 1.5),
+                WriteItem("bool", 74, True),   # BitIn10 in HR 4 (shared with handshake word)
+                WriteItem("bool", 80, True),   # BitIn16 in HR 5 (written via FC05 coil 80)
+            ]
+            result = controller.start(routes=routes)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["outcome"], "started")
+            self.assertEqual(simulator.model.last_route, 42)
+            # float 1.5 IEEE-754 little-endian words -> (0x0000, 0x3FC0)
+            expected_float_words = struct.unpack("<HH", struct.pack("<f", 1.5))
+            self.assertEqual(simulator.model.holding_writes[52], expected_float_words)
+            # BitIn10 (bit 10) must be preserved alongside allow_move (bit 2)
+            self.assertEqual(simulator.model.control_word & ((1 << 10) | (1 << 2)), (1 << 10) | (1 << 2))
+            # Coil 80 written via FC05
+            self.assertIn((0x05, 80, (1,)), simulator.model.write_log)
+            self.assertTrue(simulator.model.coils[80])
+
+    def test_route_conflicts_with_plan_or_handshake_bits_are_rejected(self):
+        with FlexivSimulator() as simulator:
+            controller = make_controller(simulator)
+            for bad_route in (
+                WriteItem("int", 20, 1),    # overlaps plan_id HR 20-21
+                WriteItem("float", 4, 1.0), # overlaps control word HR 4
+                WriteItem("bool", 64, True),# BitIn0 = start handshake bit
+            ):
+                with self.subTest(bad_route=bad_route):
+                    result = controller.start(routes=[bad_route])
+                    self.assertFalse(result["ok"], result)
+                    self.assertEqual(result["outcome"], "rejected")
+            self.assertEqual(simulator.model.write_log, [])

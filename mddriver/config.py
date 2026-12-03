@@ -1,16 +1,23 @@
+import math
+import struct
 import tomllib
 from dataclasses import asdict, dataclass, fields
 from ipaddress import ip_address
 from pathlib import Path
 
 CONTROL_ADDRESS = 4
+INPUT_BIT_COIL_BASE = 64
+INPUT_BIT_COUNT = 256
 INPUT_INT_BASE = 20
 INPUT_INT_COUNT = 16
+INPUT_FLOAT_BASE = 52
+INPUT_FLOAT_COUNT = 32
 STATUS_ADDRESS = 202
 OUTPUT_INT_BASE = 218
 STATUS_REGISTER_COUNT = OUTPUT_INT_BASE - STATUS_ADDRESS + 2
 INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
+FLOAT32_MAX = 3.4028234663852886e38
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,134 @@ def _int_between(value: object, minimum: int, maximum: int) -> bool:
 
 def is_route_value(value: object) -> bool:
     return _int_between(value, INT32_MIN, INT32_MAX)
+
+
+@dataclass(frozen=True)
+class WriteItem:
+    value_type: str
+    address: int
+    value: int | bool | float
+    label: str = ""
+
+    def to_words(self) -> tuple[int, ...]:
+        if self.value_type == "int":
+            val = int(self.value)
+            return val & 0xFFFF, (val >> 16) & 0xFFFF
+        if self.value_type == "float":
+            return struct.unpack("<HH", struct.pack("<f", float(self.value)))
+        return (1 if self.value else 0,)
+
+    @property
+    def bit_input_index(self) -> int | None:
+        if (
+            self.value_type == "bool"
+            and INPUT_BIT_COIL_BASE <= self.address < INPUT_BIT_COIL_BASE + INPUT_BIT_COUNT
+        ):
+            return self.address - INPUT_BIT_COIL_BASE
+        return None
+
+    @property
+    def io_index(self) -> int | None:
+        if self.value_type == "bool":
+            return self.bit_input_index
+        if self.value_type == "int":
+            offset = self.address - INPUT_INT_BASE
+            if 0 <= offset < 2 * INPUT_INT_COUNT and offset % 2 == 0:
+                return offset // 2
+            return None
+        offset = self.address - INPUT_FLOAT_BASE
+        if 0 <= offset < 2 * INPUT_FLOAT_COUNT and offset % 2 == 0:
+            return offset // 2
+        return None
+
+    @property
+    def io_name(self) -> str | None:
+        index = self.io_index
+        if index is None:
+            return None
+        if self.value_type == "int":
+            return f"IntIn{index}"
+        if self.value_type == "float":
+            return f"FloatIn{index}"
+        return f"BitIn{index}"
+
+
+def io_index_to_address(value_type: str, index: int) -> int:
+    if value_type == "int":
+        if not _int_between(index, 0, INPUT_INT_COUNT - 1):
+            raise ValueError(f"int 编号（IntIn）必须填写 0–{INPUT_INT_COUNT - 1} 的整数")
+        return INPUT_INT_BASE + 2 * index
+    if value_type == "float":
+        if not _int_between(index, 0, INPUT_FLOAT_COUNT - 1):
+            raise ValueError(f"float 编号（FloatIn）必须填写 0–{INPUT_FLOAT_COUNT - 1} 的整数")
+        return INPUT_FLOAT_BASE + 2 * index
+    if value_type == "bool":
+        if not _int_between(index, 0, INPUT_BIT_COUNT - 1):
+            raise ValueError(f"bool 编号（BitIn）必须填写 0–{INPUT_BIT_COUNT - 1} 的整数")
+        return INPUT_BIT_COIL_BASE + index
+    raise ValueError("数据类型仅支持 int、bool 或 float")
+
+
+def parse_write_item(data: object) -> WriteItem:
+    if not isinstance(data, dict):
+        raise ValueError("写入项必须是对象")
+    value_type = data.get("type")
+    if value_type not in ("int", "bool", "float"):
+        raise ValueError("数据类型仅支持 int、bool 或 float")
+
+    has_index = "index" in data and data["index"] is not None
+    has_address = "address" in data and data["address"] is not None
+    if has_index:
+        address = io_index_to_address(value_type, data["index"])
+        if has_address and data["address"] != address:
+            raise ValueError("通道编号与 Modbus 地址不一致")
+    elif has_address:
+        address = data["address"]
+        max_address = 0xFFFF if value_type == "bool" else 0xFFFE
+        if not _int_between(address, 0, max_address):
+            addr_label = "线圈地址" if value_type == "bool" else "保持寄存器起始地址"
+            raise ValueError(f"{addr_label}必须填写 0–{max_address} 的整数")
+    else:
+        raise ValueError("请填写通道编号（index）或 Modbus 地址（address）")
+
+    raw_value = data.get("value")
+    if value_type == "int":
+        if not is_route_value(raw_value):
+            raise ValueError("int 值必须是有符号 32 位整数（−2147483648 至 2147483647）")
+        parsed_value: int | bool | float = raw_value
+    elif value_type == "bool":
+        if type(raw_value) is not bool:
+            raise ValueError("bool 值必须是布尔值（true / false）")
+        parsed_value = raw_value
+    else:
+        if (
+            type(raw_value) not in (int, float)
+            or not math.isfinite(float(raw_value))
+            or abs(float(raw_value)) > FLOAT32_MAX
+        ):
+            raise ValueError("float 值必须是有限的 32 位浮点数")
+        parsed_value = float(raw_value)
+
+    raw_label = data.get("label", "")
+    if not isinstance(raw_label, str):
+        raise ValueError("备注名称必须是字符串")
+    label = raw_label.strip()
+    if len(label) > 40:
+        raise ValueError("备注名称不能超过 40 个字符")
+    return WriteItem(
+        value_type=value_type,
+        address=address,
+        value=parsed_value,
+        label=label,
+    )
+
+
+def parse_route_items(raw: object) -> tuple[WriteItem, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("请至少填写一条路由值")
+    if len(raw) > 32:
+        raise ValueError("单次启动最多支持 32 条路由值")
+    return tuple(parse_write_item(item) for item in raw)
 
 
 def _parse_bits(data: dict, bit_type: type[Inputs] | type[Outputs], name: str):

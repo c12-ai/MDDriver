@@ -1,9 +1,18 @@
 'use strict';
 
 const element = (id) => document.getElementById(id);
-const routeInput = element('route-value');
+const routeItemsList = element('route-items-list');
+const addRouteButton = element('add-route-button');
 const confirmation = element('confirmed');
 const startButton = element('start-button');
+const manualWriteType = element('manual-write-type');
+const manualWriteAddressLabel = element('manual-write-address-label');
+const manualWriteAddress = element('manual-write-address');
+const manualWriteValue = element('manual-write-value');
+const manualWriteBool = element('manual-write-bool');
+const manualWriteButton = element('manual-write-button');
+const manualWriteAddressHelp = element('manual-write-address-help');
+const manualWriteHistory = [];
 const refreshButton = element('refresh-button');
 const disconnectButton = element('disconnect-button');
 const autoRefresh = element('auto-refresh');
@@ -69,6 +78,293 @@ let feedbackCurrent = false;
 let pollTimer = null;
 let pollRequest = null;
 let activeTab = 'robot';
+let nextRouteRowId = 1;
+let routeItems = [{ id: 0, primary: true, type: 'int', index: 3, value: '' }];
+
+function ioMetaForType(type) {
+  if (type === 'bool') return { label: 'BitIn 编号', prefix: 'BitIn', max: 255 };
+  if (type === 'float') return { label: 'FloatIn 编号', prefix: 'FloatIn', max: 31 };
+  return { label: 'IntIn 编号', prefix: 'IntIn', max: 15 };
+}
+
+function ioIndexToAddress(type, index) {
+  if (type === 'bool') return 64 + index;
+  if (type === 'float') return 52 + 2 * index;
+  return 20 + 2 * index;
+}
+
+function configuredHandshakeBits() {
+  const bits = new Set();
+  const inputs = config?.inputs;
+  if (inputs && typeof inputs === 'object') {
+    for (const bit of Object.values(inputs)) {
+      if (Number.isInteger(bit)) bits.add(bit);
+    }
+  } else {
+    for (const bit of [0, 2, 3, 4, 6]) bits.add(bit);
+  }
+  return bits;
+}
+
+function describeWriteIndex(type, index, { isStartRoute = false } = {}) {
+  const meta = ioMetaForType(type);
+  if (!Number.isInteger(index) || index < 0 || index > meta.max) {
+    return `请输入 0–${meta.max} 的 ${type} 编号（${meta.prefix}0–${meta.max}）。`;
+  }
+  const address = ioIndexToAddress(type, index);
+  if (type === 'bool') {
+    const base = `bool ${index}（mTBitIn${index}）→ FC05 · 线圈 ${address}（HR[${4 + Math.floor(index / 16)}] bit ${index % 16}）`;
+    if (isStartRoute && configuredHandshakeBits().has(index)) {
+      return `${base} · 与启动握手控制位冲突`;
+    }
+    return base;
+  }
+  if (type === 'int') {
+    const base = `int ${index}（mTIntIn${index}）→ FC10 · HR ${address}–${address + 1}（有符号 32 位整数，低字在前）`;
+    if (isStartRoute && index === 0) {
+      return `${base} · IntIn0 为工程 ID，启动路由不可占用`;
+    }
+    return base;
+  }
+  return `float ${index}（mTFloatIn${index}）→ FC10 · HR ${address}–${address + 1}（32 位浮点，低字在前）`;
+}
+
+function defaultIndexForType(type) {
+  const used = new Set(routeItems.filter((item) => item.type === type).map((item) => Number(item.index)));
+  if (type === 'int') {
+    const start = Number.isInteger(config?.route_index) ? config.route_index : 3;
+    for (let idx = start; idx <= 15; idx += 1) {
+      if (!used.has(idx)) return idx;
+    }
+    for (let idx = 1; idx <= 15; idx += 1) {
+      if (!used.has(idx)) return idx;
+    }
+    return 1;
+  }
+  if (type === 'float') {
+    for (let idx = 0; idx <= 31; idx += 1) {
+      if (!used.has(idx)) return idx;
+    }
+    return 0;
+  }
+  const reserved = configuredHandshakeBits();
+  for (let idx = 1; idx <= 255; idx += 1) {
+    if (!used.has(idx) && !reserved.has(idx)) return idx;
+  }
+  return 1;
+}
+
+function syncRouteItemsDisabled() {
+  const locked = Boolean(staleConnectionMessage || unknownOutcome);
+  const disabled = locked || busy !== null;
+  addRouteButton.disabled = disabled || routeItems.length >= 32;
+  for (const el of routeItemsList.querySelectorAll('input, select')) {
+    el.disabled = disabled;
+  }
+  for (const btn of routeItemsList.querySelectorAll('.route-remove-button')) {
+    btn.disabled = disabled || routeItems.length <= 1;
+  }
+}
+
+function renderRouteItems() {
+  const locked = Boolean(staleConnectionMessage || unknownOutcome);
+  const disabled = locked || busy !== null;
+  routeItemsList.replaceChildren();
+  addRouteButton.disabled = disabled || routeItems.length >= 32;
+
+  routeItems.forEach((item, idx) => {
+    const card = document.createElement('div');
+    card.className = 'route-item';
+
+    const row = document.createElement('div');
+    row.className = 'route-item-row';
+
+    // Type selector
+    const typeField = document.createElement('div');
+    typeField.className = 'field';
+    const typeLabel = document.createElement('label');
+    const typeId = `route-type-${item.id}`;
+    typeLabel.htmlFor = typeId;
+    typeLabel.textContent = idx === 0 ? '类型（主路由）' : `类型 #${idx + 1}`;
+    const typeSelect = document.createElement('select');
+    typeSelect.id = typeId;
+    typeSelect.disabled = disabled;
+    for (const [val, text] of [['int', 'int'], ['bool', 'bool'], ['float', 'float']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = text;
+      if (item.type === val) opt.selected = true;
+      typeSelect.append(opt);
+    }
+    typeField.append(typeLabel, typeSelect);
+
+    // Logical IO channel index input (e.g. int 1, bool 1, float 0)
+    const meta = ioMetaForType(item.type);
+    const addrField = document.createElement('div');
+    addrField.className = 'field';
+    const addrLabel = document.createElement('label');
+    const addrId = `route-idx-${item.id}`;
+    addrLabel.htmlFor = addrId;
+    addrLabel.textContent = meta.label;
+    const addrInput = document.createElement('input');
+    addrInput.id = addrId;
+    addrInput.type = 'number';
+    addrInput.min = '0';
+    addrInput.max = String(meta.max);
+    addrInput.step = '1';
+    addrInput.required = true;
+    addrInput.autocomplete = 'off';
+    addrInput.value = item.index === '' ? '' : String(item.index);
+    addrInput.disabled = disabled;
+    addrField.append(addrLabel, addrInput);
+
+    // Value input or bool select
+    const valField = document.createElement('div');
+    valField.className = 'field';
+    const valLabel = document.createElement('label');
+    const valId = `route-val-${item.id}`;
+    valLabel.htmlFor = valId;
+    valLabel.textContent = '路由值';
+    let valControl;
+    if (item.type === 'bool') {
+      valControl = document.createElement('select');
+      valControl.id = valId;
+      valControl.disabled = disabled;
+      for (const [val, text] of [['true', 'True (1)'], ['false', 'False (0)']]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        if (String(Boolean(item.value)) === val) opt.selected = true;
+        valControl.append(opt);
+      }
+      valControl.addEventListener('change', () => {
+        item.value = valControl.value === 'true';
+        showRouteError('');
+      });
+    } else {
+      valControl = document.createElement('input');
+      valControl.id = valId;
+      valControl.type = 'number';
+      valControl.step = item.type === 'int' ? '1' : 'any';
+      valControl.required = true;
+      valControl.autocomplete = 'off';
+      valControl.placeholder = item.type === 'int' ? '输入整数' : '输入浮点数';
+      valControl.value = item.value === '' ? '' : String(item.value);
+      valControl.disabled = disabled;
+      valControl.addEventListener('input', () => {
+        item.value = valControl.value;
+        showRouteError('');
+      });
+    }
+    valField.append(valLabel, valControl);
+
+    // Remove button
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'route-remove-button';
+    removeBtn.textContent = '×';
+    removeBtn.title = '移除该路由项';
+    removeBtn.disabled = disabled || routeItems.length <= 1;
+    removeBtn.addEventListener('click', () => {
+      if (routeItems.length <= 1) return;
+      routeItems = routeItems.filter((entry) => entry.id !== item.id);
+      showRouteError('');
+      renderRouteItems();
+    });
+
+    const hint = document.createElement('span');
+    hint.className = 'route-item-hint';
+    hint.textContent = describeWriteIndex(item.type, Number(item.index), { isStartRoute: true });
+
+    typeSelect.addEventListener('change', () => {
+      const nextType = typeSelect.value;
+      item.type = nextType;
+      item.primary = false;
+      item.index = defaultIndexForType(nextType);
+      item.value = nextType === 'bool' ? true : '';
+      showRouteError('');
+      renderRouteItems();
+    });
+
+    addrInput.addEventListener('input', () => {
+      item.primary = false;
+      item.index = addrInput.value === '' ? '' : addrInput.valueAsNumber;
+      hint.textContent = describeWriteIndex(item.type, addrInput.valueAsNumber, { isStartRoute: true });
+      showRouteError('');
+    });
+
+    row.append(typeField, addrField, valField, removeBtn);
+    card.append(row, hint);
+    routeItemsList.append(card);
+  });
+}
+
+function parseWritePayloadFromValues(type, rawIndex, rawValue, boolValue) {
+  const meta = ioMetaForType(type);
+  if (!/^\d+$/.test(String(rawIndex).trim())) {
+    return { error: `请输入 0–${meta.max} 的 ${type} 编号（${meta.prefix}0–${meta.max}）。` };
+  }
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index) || index < 0 || index > meta.max) {
+    return { error: `${type} 编号（${meta.prefix}）必须在 0–${meta.max} 之间。` };
+  }
+  if (type === 'bool') {
+    return { item: { type: 'bool', index, value: Boolean(boolValue) } };
+  }
+  const text = String(rawValue ?? '').trim();
+  if (type === 'int') {
+    if (!/^-?\d+$/.test(text)) {
+      return { error: 'int 值必须是 −2147483648 到 2147483647 之间的整数。' };
+    }
+    const parsed = Number(text);
+    if (!Number.isInteger(parsed) || parsed < -2147483648 || parsed > 2147483647) {
+      return { error: 'int 值必须是 −2147483648 到 2147483647 之间的整数。' };
+    }
+    return { item: { type: 'int', index, value: parsed } };
+  }
+  if (text === '' || !Number.isFinite(Number(text)) || Math.abs(Number(text)) > 3.4028234663852886e38) {
+    return { error: 'float 值必须是有限的 32 位浮点数。' };
+  }
+  return { item: { type: 'float', index, value: Number(text) } };
+}
+
+function showManualWriteMessage(message, state = '') {
+  const field = element('manual-write-message');
+  field.textContent = message;
+  field.dataset.state = state;
+  field.hidden = !message;
+}
+
+function updateManualWriteUI() {
+  const type = manualWriteType.value;
+  const isBool = type === 'bool';
+  const meta = ioMetaForType(type);
+  manualWriteAddressLabel.textContent = `${meta.label}（0–${meta.max}）`;
+  manualWriteAddress.max = String(meta.max);
+  manualWriteValue.hidden = isBool;
+  manualWriteBool.hidden = !isBool;
+  if (!isBool) {
+    manualWriteValue.step = type === 'int' ? '1' : 'any';
+    manualWriteValue.placeholder = type === 'int' ? '输入整数，如 3' : '输入浮点数，如 1.25';
+  }
+  manualWriteAddressHelp.textContent = describeWriteIndex(type, manualWriteAddress.valueAsNumber);
+}
+
+function renderManualWriteHistory() {
+  const wrap = element('manual-write-history');
+  const body = element('manual-write-rows');
+  body.replaceChildren();
+  wrap.hidden = manualWriteHistory.length === 0;
+  for (const rowData of manualWriteHistory) {
+    const tr = body.insertRow();
+    tr.insertCell().textContent = rowData.time;
+    tr.insertCell().textContent = rowData.function;
+    tr.insertCell().textContent = rowData.addrText;
+    tr.insertCell().textContent = rowData.valueText;
+    tr.insertCell().textContent = rowData.wordsText;
+    tr.insertCell().textContent = rowData.ok ? '已收到' : `失败：${rowData.error}`;
+  }
+}
 
 function settingsDraft() {
   return {
@@ -129,9 +425,18 @@ function updateControls() {
   saveSettingsButton.disabled = !connected || !editingSettings || !settingsChanged;
   saveSettingsButton.textContent = busy === 'settings' ? '正在应用…' : '应用参数';
 
-  routeInput.disabled = !available || busy !== null;
-  confirmation.disabled = routeInput.disabled;
-  startButton.disabled = routeInput.disabled || !confirmation.checked;
+  confirmation.disabled = !available || busy !== null;
+  startButton.disabled = confirmation.disabled || !confirmation.checked;
+
+  const canManualWrite = connected && config?.manual_write_allowed === true && !locked && busy === null;
+  manualWriteType.disabled = !canManualWrite;
+  manualWriteAddress.disabled = !canManualWrite;
+  manualWriteValue.disabled = !canManualWrite;
+  manualWriteBool.disabled = !canManualWrite;
+  manualWriteButton.disabled = !canManualWrite;
+  manualWriteButton.textContent = busy === 'write' ? '正在写入…' : '发送写入';
+  syncRouteItemsDisabled();
+  updateManualWriteUI();
   refreshButton.disabled = !configured || (!connected && canConfigure) ||
     busy !== null || Boolean(staleConnectionMessage);
   disconnectButton.hidden = !connected;
@@ -179,11 +484,6 @@ function showRouteError(message) {
   const error = element('route-error');
   error.textContent = message;
   error.hidden = !message;
-  if (message) {
-    routeInput.setAttribute('aria-invalid', 'true');
-  } else {
-    routeInput.removeAttribute('aria-invalid');
-  }
 }
 
 function showConnectionMessage(message, state = '') {
@@ -297,9 +597,16 @@ function showRegisterWrites(writes) {
   for (const write of writes) {
     const row = body.insertRow();
     row.insertCell().textContent = String(write.elapsed_ms);
-    const end = write.address + write.words.length - 1;
-    row.insertCell().textContent = end === write.address ? String(write.address) : `${write.address}–${end}`;
-    row.insertCell().textContent = write.words.map(hexWord).join(' ');
+    if (write.function === 'FC05') {
+      const target = write.io_name ? `${write.io_name}（线圈 ${write.address}）` : `FC05 线圈 ${write.address}`;
+      row.insertCell().textContent = target;
+      row.insertCell().textContent = write.value ? 'True (0xFF00)' : 'False (0x0000)';
+    } else {
+      const end = write.address + write.words.length - 1;
+      const regText = end === write.address ? `HR ${write.address}` : `HR ${write.address}–${end}`;
+      row.insertCell().textContent = write.io_name ? `${write.io_name}（${regText}）` : regText;
+      row.insertCell().textContent = write.words.map(hexWord).join(' ');
+    }
     row.insertCell().textContent = write.acknowledged ? '已收到' : '未确认';
   }
 }
@@ -380,8 +687,11 @@ function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
       : '请先连接机器人';
     showRouteError('');
     showResult('发起启动后，这里会显示执行步骤和结果。', 'idle');
-    routeInput.value = '';
   }
+  if (Number.isInteger(config.route_index) && routeItems.length > 0 && routeItems[0].primary && routeItems[0].type === 'int') {
+    routeItems[0].index = config.route_index;
+  }
+  renderRouteItems();
 
   element('mode-description').textContent = connected
     ? (config.start_allowed ? '启动操作将向当前机器人发送请求。' : '当前仅提供状态读取。')
@@ -629,12 +939,15 @@ async function startRobot(event) {
   event.preventDefault();
   if (startButton.disabled || busy !== null) return;
 
-  const routeValue = routeInput.valueAsNumber;
-  if (!/^-?\d+$/.test(routeInput.value) || !Number.isInteger(routeValue) ||
-      routeValue < -2147483648 || routeValue > 2147483647) {
-    showRouteError('请输入 −2147483648 到 2147483647 之间的整数。');
-    routeInput.focus();
-    return;
+  const parsedRoutes = [];
+  for (let idx = 0; idx < routeItems.length; idx += 1) {
+    const item = routeItems[idx];
+    const parsed = parseWritePayloadFromValues(item.type, item.index, item.value, item.value);
+    if (parsed.error) {
+      showRouteError(`第 ${idx + 1} 条路由值无效：${parsed.error}`);
+      return;
+    }
+    parsedRoutes.push(parsed.item);
   }
 
   showRouteError('');
@@ -652,7 +965,7 @@ async function startRobot(event) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        route_value: routeValue,
+        routes: parsedRoutes,
         confirmed: confirmation.checked,
         connection_id: config.connection_id,
       }),
@@ -680,6 +993,95 @@ async function startRobot(event) {
     markFeedbackUnknown('未收到启动结果。');
   } finally {
     confirmation.checked = false;
+    busy = null;
+    updateControls();
+  }
+}
+
+async function submitManualWrite(event) {
+  event.preventDefault();
+  if (manualWriteButton.disabled || busy !== null) return;
+
+  const type = manualWriteType.value;
+  const parsed = parseWritePayloadFromValues(
+    type,
+    manualWriteAddress.value,
+    manualWriteValue.value,
+    manualWriteBool.value === 'true',
+  );
+  if (parsed.error) {
+    showManualWriteMessage(parsed.error, 'error');
+    return;
+  }
+
+  busy = 'write';
+  showManualWriteMessage('正在发送写入请求…');
+  updateControls();
+
+  try {
+    await pollRequest;
+    if (staleConnectionMessage || !config.session_connected) {
+      showManualWriteMessage('连接未就绪，未发送写入请求。', 'error');
+      return;
+    }
+    const response = await requestJSON('/api/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...parsed.item,
+        connection_id: config.connection_id,
+      }),
+    });
+    if (!matchesCurrentConnection(response)) {
+      showManualWriteMessage(response.message || staleConnectionMessage, 'error');
+      return;
+    }
+    const nowText = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    const meta = ioMetaForType(type);
+    const mappedAddress = ioIndexToAddress(type, parsed.item.index);
+    const addrText = type === 'bool'
+      ? `${meta.prefix}${parsed.item.index}（线圈 ${mappedAddress}）`
+      : `${meta.prefix}${parsed.item.index}（HR ${mappedAddress}–${mappedAddress + 1}）`;
+    const valueText = `${type}: ${type === 'bool' ? (parsed.item.value ? 'True' : 'False') : parsed.item.value}`;
+    if (response.ok !== true) {
+      const reason = response.message || '写入失败。';
+      showManualWriteMessage(reason, 'error');
+      manualWriteHistory.unshift({
+        time: nowText,
+        function: type === 'bool' ? 'FC05' : 'FC10',
+        addrText,
+        valueText,
+        wordsText: '—',
+        ok: false,
+        error: reason,
+      });
+      if (manualWriteHistory.length > 10) manualWriteHistory.pop();
+      renderManualWriteHistory();
+      return;
+    }
+
+    const writeInfo = response.write ?? {};
+    const wordsText = writeInfo.function === 'FC05'
+      ? (writeInfo.value ? '0xFF00' : '0x0000')
+      : (Array.isArray(writeInfo.words) ? writeInfo.words.map(hexWord).join(' ') : '—');
+    manualWriteHistory.unshift({
+      time: nowText,
+      function: writeInfo.function || (type === 'bool' ? 'FC05' : 'FC10'),
+      addrText,
+      valueText,
+      wordsText,
+      ok: true,
+      error: '',
+    });
+    if (manualWriteHistory.length > 10) manualWriteHistory.pop();
+    renderManualWriteHistory();
+    showManualWriteMessage(response.message || '写入成功。', 'connected');
+    if (response.status && config.session_connected) {
+      showStatus(response.status, response.sampled_at);
+    }
+  } catch (error) {
+    showManualWriteMessage(`未收到写入响应：${error.message}`, 'error');
+  } finally {
     busy = null;
     updateControls();
   }
@@ -727,6 +1129,36 @@ for (const input of settingsInputs) {
   });
 }
 element('start-form').addEventListener('submit', startRobot);
+addRouteButton.addEventListener('click', () => {
+  if (routeItems.length >= 32) return;
+  const id = nextRouteRowId++;
+  const nextType = 'int';
+  routeItems.push({
+    id,
+    primary: false,
+    type: nextType,
+    index: defaultIndexForType(nextType),
+    value: '',
+  });
+  showRouteError('');
+  renderRouteItems();
+});
+element('manual-write-form').addEventListener('submit', submitManualWrite);
+manualWriteType.addEventListener('change', () => {
+  const type = manualWriteType.value;
+  if (type === 'int') manualWriteAddress.value = String(config?.route_index ?? 3);
+  else if (type === 'bool') manualWriteAddress.value = '1';
+  else manualWriteAddress.value = '0';
+  manualWriteValue.value = '';
+  showManualWriteMessage('');
+  updateManualWriteUI();
+});
+manualWriteAddress.addEventListener('input', () => {
+  showManualWriteMessage('');
+  updateManualWriteUI();
+});
+manualWriteValue.addEventListener('input', () => showManualWriteMessage(''));
+manualWriteBool.addEventListener('change', () => showManualWriteMessage(''));
 refreshButton.addEventListener('click', refreshStatus);
 autoRefresh.addEventListener('change', updateControls);
 document.addEventListener('visibilitychange', () => {
@@ -735,7 +1167,6 @@ document.addEventListener('visibilitychange', () => {
 });
 disconnectButton.addEventListener('click', disconnectRobot);
 confirmation.addEventListener('change', updateControls);
-routeInput.addEventListener('input', () => showRouteError(''));
 
 // ==================== Tabs & AGV (Flexiv AMR SDK) ====================
 

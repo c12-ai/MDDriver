@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>手动任务 · MDDriver</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/tasks.css">
+  <script src="/tasks.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <div class="identity"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</div>
+      <a class="api-link" href="/api/health">API 健康检查</a>
+    </div>
+  </header>
+  <main class="shell tasks-shell">
+    <div class="page-heading">
+      <h1>手动任务</h1>
+      <button id="refresh-feedback" type="button" class="button refresh-button">刷新状态</button>
+    </div>
+    <p id="catalog-error" class="connection-message" role="alert" hidden></p>
+    <p id="server-task" class="connection-message" role="status" hidden></p>
+
+    <section class="device-grid" aria-label="设备状态">
+      <article class="card device-card">
+        <div class="device-title"><h2>机械臂</h2><button id="robot-connect" class="button refresh-button" type="button" disabled>连接</button></div>
+        <p id="robot-endpoint" class="endpoint">读取地址中</p>
+        <p id="robot-state" class="device-feedback">读取状态中</p>
+        <p id="robot-note" class="device-note"></p>
+      </article>
+      <article class="card device-card">
+        <div class="device-title"><h2>AGV</h2><button id="agv-connect" class="button refresh-button" type="button" disabled>连接</button></div>
+        <p id="agv-endpoint" class="endpoint">读取地址中</p>
+        <p id="agv-state" class="device-feedback">读取状态中</p>
+        <p id="agv-note" class="device-note"></p>
+      </article>
+    </section>
+
+    <section class="task-grid" aria-label="下发操作">
+      <form id="program-form" class="card task-card" aria-labelledby="program-heading">
+        <h2 id="program-heading">执行程序</h2>
+        <div class="field">
+          <label for="program-id">程序</label>
+          <select id="program-id" required disabled><option value="">选择程序</option></select>
+        </div>
+        <div id="plate-field" class="field" hidden>
+          <label for="plate-id">测试盘</label>
+          <select id="plate-id" disabled><option value="">选择测试盘</option></select>
+        </div>
+        <p id="program-station" class="task-note">选择程序后显示所需站点。</p>
+        <label class="confirmation"><input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled>我已确认现场允许执行此程序</label>
+        <p id="program-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
+        <button id="program-submit" class="button start-button" type="submit" disabled>下发程序</button>
+      </form>
+
+      <form id="navigation-form" class="card task-card" aria-labelledby="navigation-heading">
+        <h2 id="navigation-heading">AGV 导航</h2>
+        <div class="field">
+          <label for="station-id">目标站点</label>
+          <select id="station-id" required disabled><option value="">选择目标站点</option></select>
+        </div>
+        <p id="navigation-note" class="task-note">导航前由服务确认机械臂 IDLE。</p>
+        <label class="confirmation"><input id="navigation-confirm" type="checkbox" aria-describedby="navigation-blocker" required disabled>我已确认现场允许移动 AGV</label>
+        <p id="navigation-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
+        <button id="navigation-submit" class="button start-button" type="submit" disabled>下发导航</button>
+      </form>
+    </section>
+
+    <section id="task-queue" class="card task-result" aria-labelledby="queue-heading" hidden>
+      <div class="device-title">
+        <h2 id="queue-heading">任务队列</h2>
+        <button id="queue-toggle" class="button refresh-button" type="button">暂停调度</button>
+      </div>
+      <p id="queue-state" class="connection-message" role="status"></p>
+      <p id="queue-current" class="task-note" role="status" hidden></p>
+      <ol id="queue-pending" class="queue-list" aria-label="等待中的任务"></ol>
+      <details id="queue-history" hidden>
+        <summary>最近任务</summary>
+        <ul id="queue-finished" class="queue-list"></ul>
+      </details>
+    </section>
+
+    <section class="card task-result" aria-labelledby="request-heading">
+      <h2 id="request-heading">请求结果</h2>
+      <p id="request-message" class="connection-message" role="status">等待下发。</p>
+      <details id="request-details" hidden>
+        <summary>查看 API 请求和响应</summary>
+        <pre id="request-data"></pre>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

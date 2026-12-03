@@ -1,0 +1,35 @@
+.tasks-shell { padding-bottom: 36px; }
+.api-link { color: #d7e7ed; font-size: .875rem; }
+.device-grid, .task-grid { display: grid; gap: 14px; margin-top: 14px; }
+.device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.task-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.device-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.device-title .button { min-height: 34px; }
+.device-card p { margin-top: 7px; }
+.endpoint { color: var(--muted); font: .875rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.device-feedback { font-weight: 700; }
+.device-feedback[data-state="ready"] { color: var(--teal); }
+.device-feedback[data-state="warning"] { color: var(--warm); }
+.device-feedback[data-state="unknown"] { color: var(--muted); }
+.device-note, .task-note { color: var(--muted); font-size: .875rem; line-height: 1.5; }
+.device-note:empty { display: none; }
+.task-card { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+.task-card .confirmation { margin-top: auto; padding-top: 4px; }
+.task-card .start-button { align-self: flex-start; }
+.task-card .field select { width: 100%; min-height: 44px; padding: 8px 10px; }
+.task-result { margin-top: 14px; }
+.task-result .connection-message { font-size: 1rem; }
+.task-result details { margin-top: 12px; }
+.task-result summary { color: var(--teal-strong); cursor: pointer; }
+.task-result pre { background: #f4f7f9; border-radius: 8px; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.queue-list { padding-left: 24px; margin-block: 10px 0; }
+.queue-list li { padding-block: 8px; }
+.queue-list li + li { border-top: 1px solid var(--line); }
+.queue-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.queue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.queue-actions .button { min-height: 34px; }
+
+@media (max-width: 660px) {
+  .device-grid, .task-grid { grid-template-columns: minmax(0, 1fr); }
+  .tasks-shell .page-heading { gap: 10px; }
+}
