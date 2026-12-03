@@ -437,7 +437,7 @@ class RobotController:
 
         def unknown(message: str) -> dict:
             self.blocked_reason = (
-                "控制结果未确认。请现场核对机器人及控制输入后再重新启动服务。"
+                "控制结果未确认。请现场核对机器人及控制输入后恢复控制。"
             )
             return result("unknown", f"{message}.{self.blocked_reason}")
 

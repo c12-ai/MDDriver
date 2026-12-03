@@ -2,7 +2,6 @@
 .api-link { color: #d7e7ed; font-size: .875rem; }
 .device-grid, .task-grid { display: grid; gap: 14px; margin-top: 14px; }
 .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.task-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
 .device-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .device-title .button { min-height: 34px; }
 .device-card p { margin-top: 7px; }
@@ -30,6 +29,6 @@
 .queue-actions .button { min-height: 34px; }
 
 @media (max-width: 660px) {
-  .device-grid, .task-grid { grid-template-columns: minmax(0, 1fr); }
+  .device-grid { grid-template-columns: minmax(0, 1fr); }
   .tasks-shell .page-heading { gap: 10px; }
 }

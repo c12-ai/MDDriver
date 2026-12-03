@@ -12,7 +12,7 @@ from uuid import uuid4
 from .agv import AgvError, AgvRejected, parse_target_stations, validate_navigation_options
 from .execution import WorkflowExecution
 from .modbus import ModbusError
-from .programs import validate_program
+from .programs import HOME_STATION, validate_program
 from .robot import StartRejected
 from .workflow import WorkflowUnknown
 
@@ -60,8 +60,12 @@ def _parse_task(body: dict) -> tuple[str, dict, str | None]:
         if body.keys() - common - {"program_id", "int2"}:
             raise ValueError("程序任务仅接受 program_id 和 int2")
         program_id, int2 = body.get("program_id"), body.get("int2")
-        validate_program(program_id, int2)
+        _, int2 = validate_program(program_id, int2)
         return kind, {"program_id": program_id, "int2": int2}, request_id
+    if kind == "home":
+        if body.keys() - common:
+            raise ValueError("回 Home 任务的站点由服务指定")
+        return kind, {"target_ids": (HOME_STATION,)}, request_id
     if kind == "navigate":
         fields = {"target_ids", "source_id", "max_speed", "angle", "method"}
         if body.keys() - common - fields:
@@ -72,7 +76,7 @@ def _parse_task(body: dict) -> tuple[str, dict, str | None]:
             params["source_id"] = parse_target_stations([params["source_id"]])[0]
         validate_navigation_options(params.get("max_speed"), params.get("angle"), params.get("method"))
         return kind, params, request_id
-    raise ValueError("kind 必须是 program 或 navigate")
+    raise ValueError("kind 必须是 program、home 或 navigate")
 
 
 @dataclass(frozen=True)
@@ -164,6 +168,17 @@ class TaskQueue:
                 "history": [task.view() for task in reversed(self._history)],
             }
 
+    def task_view(self, task_id: str) -> dict | None:
+        with self._condition:
+            for task in (self._active, *self._pending, *self._history):
+                if task is not None and task.id == task_id:
+                    return {
+                        "task": task.view(),
+                        "paused": self._paused,
+                        "pause_reason": self._pause_reason,
+                    }
+        return None
+
     def submit(self, body: dict) -> QueuedTask:
         kind, parameters, request_id = _parse_task(body)
         with self._condition:
@@ -222,6 +237,22 @@ class TaskQueue:
             self._paused = False
             self._pause_reason = None
             self._condition.notify()
+
+    def recover(self, expected_order: list[str]) -> int:
+        with self._condition:
+            if self._active is not None:
+                raise QueueConflict("仍有任务执行中，请等待任务结束")
+            if expected_order != [task.id for task in self._pending]:
+                raise QueueConflict("等待队列已变化，请刷新后重新确认")
+            count = len(self._pending)
+            self._history.extend(
+                replace(task, state="cancelled", message="恢复控制时取消等待任务")
+                for task in self._pending
+            )
+            self._pending.clear()
+            self._paused = False
+            self._pause_reason = None
+            return count
 
     def close(self) -> None:
         self._stop.set()

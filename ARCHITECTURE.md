@@ -181,7 +181,7 @@ sequenceDiagram
 
 **异常回退与未知态锁定**：
 - 在 `start_attempted=False` 且未发生写后通信异常时，触发 `StartRejected` 会把已写控制字全部清零，返回 `outcome="rejected"`（HTTP 409），不锁定服务。
-- 一旦进入 `start_attempted=True`（已拉高 `allow_move` 并准备/已拉高 `start`），若等待运行反馈超时或拒绝，清零时**保留 `allow_move` 位**避免急停运动中的机械臂，并标记 `outcome="unknown"`（HTTP 502），写入 `controller.blocked_reason` 锁定后续启动与重配直至人工现场确认并重启服务。
+- 一旦进入 `start_attempted=True`（已拉高 `allow_move` 并准备/已拉高 `start`），若等待运行反馈超时或拒绝，清零时**保留 `allow_move` 位**避免急停运动中的机械臂，并标记 `outcome="unknown"`（HTTP 502），写入 `controller.blocked_reason` 锁定后续启动与重配。流程模式下，现场核对后可用 [`POST /api/tasks/recover`](README.md#清空等待任务并恢复控制) 恢复控制。
 - 每次 FC10 写入均记录 `elapsed_ms`、`address`、`words`、`acknowledged`，供界面逐条核对。
 
 ---

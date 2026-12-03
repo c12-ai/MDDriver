@@ -1,9 +1,8 @@
 const byId = (id) => document.getElementById(id);
 const program = byId('program-id');
 const plate = byId('plate-id');
-const station = byId('station-id');
+const power = byId('power-action');
 const programConfirm = byId('program-confirm');
-const navigationConfirm = byId('navigation-confirm');
 const devices = {
   robot: { path: '/api', config: null, sample: null, fresh: false, error: '' },
   agv: { path: '/api/agv', config: null, sample: null, fresh: false, error: '' },
@@ -12,6 +11,7 @@ const robot = devices.robot;
 const agv = devices.agv;
 let programs = [];
 let plates = [];
+let homeTask = null;
 let catalogLoaded = false;
 let pending = false;
 let serverTask = null;
@@ -36,6 +36,7 @@ async function readCatalog() {
     if (actions.code !== 200 || samples.code !== 200) throw new Error('程序或测试盘列表读取失败。');
     programs = actions.data.programs;
     plates = samples.data.plates;
+    homeTask = actions.data.home || null;
     catalogLoaded = true;
     byId('catalog-error').hidden = true;
   } catch {
@@ -75,7 +76,6 @@ async function readDevice(device) {
       device.fresh = false;
       device.error = '';
       programConfirm.checked = false;
-      navigationConfirm.checked = false;
     }
     device.config = data;
     if (!data.session_connected) {
@@ -193,9 +193,12 @@ function renderBlocker(id, message) {
 
 function taskText(task) {
   const params = task.parameters;
+  if (task.kind === 'home') return `回 Home · ${params.target_ids.join(' → ')}`;
   if (task.kind === 'navigate') return `AGV → ${params.target_ids.join(' → ')}`;
   const item = programs.find(({ program_id }) => program_id === params.program_id);
   const label = item ? `${params.program_id} · ${item.name}` : `程序 ${params.program_id}`;
+  const option = item?.int2_options?.find(([value]) => value === params.int2);
+  if (option) return `${label} · ${option[1]}`;
   return params.int2 === null ? label : `${label} · ${params.int2} 号盘`;
 }
 
@@ -220,6 +223,8 @@ function moveTask(previousOrder, index, offset) {
 function renderQueue() {
   byId('task-queue').hidden = queue === null;
   if (!queue) return;
+  byId('queue-recover').disabled = pending || Boolean(queue.active) || serverTask?.http_status === null
+    || !robot.config || !agv.config;
   const key = JSON.stringify([queue, programs, pending]);
   if (key === queueRenderKey) return;
   queueRenderKey = key;
@@ -264,22 +269,30 @@ function renderQueue() {
 function render() {
   renderDevice('robot', robot, describeRobot, (status) => !status.safety_ok || status.fault || status.running || status.paused || !status.remote);
   renderDevice('agv', agv, describeAgv, (status) => status.emergency.active || !status.speed.is_stop || [1, 2, 3, 5].includes(status.navigation.task_status));
-  setOptions(program, '选择程序', programs.map(({ program_id, name }) => [program_id, `${program_id} · ${name}`]));
-  setOptions(station, '选择目标站点', (agv.config?.stations || []).map((name) => [name, name]));
+  const options = programs.map(({ program_id, name }) => [program_id, `${program_id} · ${name}`]);
+  if (homeTask) options.push([homeTask.kind, homeTask.name]);
+  setOptions(program, '选择任务', options);
+  const returningHome = program.value === homeTask?.kind;
   const selected = programs.find(({ program_id }) => program_id === Number(program.value));
   const requiresPlate = selected?.requires_plate === true;
+  const powerOptions = selected?.int2_options || [];
+  const defaultPower = powerOptions.find(([value]) => value === selected.int2_default);
+  setOptions(power, defaultPower ? `默认 · ${defaultPower[1]}` : '选择电源操作', powerOptions);
+  byId('power-field').hidden = powerOptions.length === 0;
   const allowedPlates = plates.filter((item) => !selected?.capability || item[selected.capability] === true);
   setOptions(plate, '选择测试盘', allowedPlates.map(({ int2, name }) => [int2, `${int2} · ${name || '名称未登记'}`]));
   byId('plate-field').hidden = !requiresPlate;
   plate.required = requiresPlate;
   program.disabled = pending || !catalogLoaded;
   plate.disabled = pending || !requiresPlate;
-  station.disabled = pending || !agv.config?.stations?.length;
-  byId('program-station').textContent = selected
+  power.disabled = pending || powerOptions.length === 0;
+  byId('program-station').textContent = returningHome
+    ? `Home 工位 ${homeTask.station}，移动前由服务确认机械臂 IDLE。`
+    : selected
     ? (selected.station ? `需要 ${selected.station}。跨站时先导航，到站后自动启用二次定位。` : '此程序可在当前站点执行。')
-    : '选择程序后显示所需站点。';
-  const atTarget = agv.fresh && station.value && agv.sample.status.pose.current_station === station.value;
-  byId('navigation-note').textContent = !queue && atTarget ? 'AGV 已在目标站点。' : '调度时由服务确认机械臂 IDLE。';
+    : '选择任务后显示所需工位。';
+  byId('program-confirm-text').textContent = returningHome
+    ? '我已确认现场允许返回 Home' : '我已确认现场允许执行此程序';
   const waiting = serverTask?.http_status === null;
   const taskLabel = serverTask?.path === '/api/agv/navigate' ? 'AGV 导航' : '执行程序';
   const alreadyShown = serverTask && byId('request-message').textContent.includes(serverTask.message);
@@ -287,18 +300,14 @@ function render() {
   byId('server-task').dataset.state = serverTask?.http_status >= 400 ? 'error' : '';
   renderBlocker('server-task', taskHint);
   const deviceBlocker = pending ? '正在处理请求' : (queue ? '' : (waiting ? serverTask.message : controlBlockers()));
-  const programBlocker = deviceBlocker || (!selected ? '请选择程序' : (requiresPlate && !plate.value ? '请选择测试盘' : ''));
-  const navigationBlocker = deviceBlocker || (!station.value ? '请选择目标站点' : '');
+  const selectionBlocker = returningHome ? (queue ? '' : '正在读取任务队列')
+    : !selected ? '请选择任务' : (requiresPlate && !plate.value ? '请选择测试盘' : '');
+  const programBlocker = deviceBlocker || selectionBlocker;
   renderBlocker('program-blocker', programBlocker);
-  renderBlocker('navigation-blocker', navigationBlocker);
   programConfirm.disabled = Boolean(programBlocker);
-  navigationConfirm.disabled = Boolean(navigationBlocker || (!queue && atTarget));
   if (programConfirm.disabled) programConfirm.checked = false;
-  if (navigationConfirm.disabled) navigationConfirm.checked = false;
   byId('program-submit').disabled = !programConfirm.checked;
-  byId('navigation-submit').disabled = !navigationConfirm.checked;
-  byId('program-submit').textContent = queue ? '程序加入队列' : '下发程序';
-  byId('navigation-submit').textContent = queue ? '导航加入队列' : '下发导航';
+  byId('program-submit').textContent = queue ? '任务加入队列' : '下发程序';
   renderQueue();
 }
 
@@ -320,6 +329,11 @@ async function submit(path, body, label) {
     const { code, data } = await request(path, body);
     const queueOperation = path.startsWith('/api/tasks');
     const success = code >= 200 && code < 300;
+    if (success && path === '/api/tasks/recover') {
+      queue = data;
+      serverTask = null;
+      programConfirm.checked = false;
+    }
     const status = data.outcome === 'started' ? '程序已启动'
       : data.outcome === 'dispatched' ? '导航已下发'
       : data.outcome === 'unknown' ? '执行结果未知'
@@ -339,8 +353,13 @@ async function submit(path, body, label) {
 byId('program-form').addEventListener('submit', (event) => {
   event.preventDefault();
   if (byId('program-submit').disabled) return;
+  if (program.value === homeTask?.kind) {
+    submit('/api/tasks', { kind: homeTask.kind, confirmed: true }, '正在加入回 Home 任务…');
+    return;
+  }
   const body = { program_id: Number(program.value), confirmed: true };
   if (!plate.disabled) body.int2 = Number(plate.value);
+  if (!power.disabled && power.value !== '') body.int2 = Number(power.value);
   if (queue) {
     submit('/api/tasks', { ...body, kind: 'program' }, '正在加入任务队列…');
     return;
@@ -348,19 +367,19 @@ byId('program-form').addEventListener('submit', (event) => {
   body.connection_id = robot.config.connection_id;
   submit('/api/programs/start', body, '等待服务完成联锁检查、按需导航和程序启动…');
 });
-byId('navigation-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (byId('navigation-submit').disabled) return;
-  const body = { target_ids: [station.value], confirmed: true };
-  if (queue) {
-    submit('/api/tasks', { ...body, kind: 'navigate' }, '正在加入任务队列…');
-    return;
-  }
-  body.connection_id = agv.config.connection_id;
-  submit('/api/agv/navigate', body, '等待服务确认 IDLE 并下发导航…');
-});
 byId('queue-toggle').addEventListener('click', () => {
   if (queue) submit(queue.paused ? '/api/tasks/resume' : '/api/tasks/pause', {}, '正在更新调度状态…');
+});
+byId('queue-recover').addEventListener('click', () => {
+  if (byId('queue-recover').disabled) return;
+  const expectedOrder = queue.pending.map(({ id }) => id);
+  const confirmed = window.confirm(
+    `将取消 ${expectedOrder.length} 条等待任务。请确认机械臂和 AGV 已停稳，并已核对控制输入和盘的位置。恢复后需要重新下发任务。`
+  );
+  if (confirmed) submit('/api/tasks/recover', {
+    confirmed, expected_order: expectedOrder,
+    connection_id: robot.config.connection_id, agv_connection_id: agv.config.connection_id,
+  }, '正在核对设备反馈并恢复控制…');
 });
 for (const [name, device] of Object.entries(devices)) {
   byId(`${name}-connect`).addEventListener('click', () => {
@@ -368,10 +387,10 @@ for (const [name, device] of Object.entries(devices)) {
     submit(`${device.path}/connection`, { host, connection_id }, '正在建立设备连接…');
   });
 }
-for (const [input, confirmation] of [[program, programConfirm], [plate, programConfirm], [station, navigationConfirm]]) {
-  input.addEventListener('change', () => { confirmation.checked = false; render(); });
+for (const input of [program, plate, power]) {
+  input.addEventListener('change', () => { programConfirm.checked = false; render(); });
 }
-for (const confirmation of [programConfirm, navigationConfirm]) confirmation.addEventListener('change', render);
+programConfirm.addEventListener('change', render);
 byId('refresh-feedback').addEventListener('click', refresh);
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);

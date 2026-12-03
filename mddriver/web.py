@@ -36,7 +36,7 @@ from .config import (
 )
 from .execution import WorkflowExecution
 from .modbus import ModbusError
-from .programs import PLATES, PROGRAMS
+from .programs import HOME_STATION, PLATES, PROGRAMS
 from .robot import RobotController, RobotStatus, StartRejected
 from .task_queue import QueueConflict, TaskQueue
 from .workflow import Workflow, WorkflowUnknown
@@ -67,6 +67,7 @@ AGV_NAVIGATION_CONTROLS = ("pause", "resume", "cancel")
 DIRECT_TASKS = {"/api/programs/start", "/api/agv/navigate"}
 QUEUE_POST = {
     "/api/tasks", "/api/tasks/reorder", "/api/tasks/cancel", "/api/tasks/pause", "/api/tasks/resume",
+    "/api/tasks/recover",
 }
 
 
@@ -386,10 +387,19 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._json(HTTPStatus.OK, {"task": asdict(task) if task is not None else None})
         elif self.path == "/api/tasks" and self.server.task_queue is not None:
             self._json(HTTPStatus.OK, self.server.task_queue.view())
+        elif self.path.startswith("/api/tasks/") and self.server.task_queue is not None:
+            view = self.server.task_queue.task_view(self.path.removeprefix("/api/tasks/"))
+            if view is None:
+                self._error(HTTPStatus.NOT_FOUND, "任务不存在或已超出保留范围")
+            else:
+                self._json(HTTPStatus.OK, view)
         elif self.path == "/api/programs":
-            self._json(HTTPStatus.OK, {"programs": [
+            catalog = {"programs": [
                 {"program_id": key, **asdict(program)} for key, program in PROGRAMS.items()
-            ]})
+            ]}
+            if self.server.workflow is not None:
+                catalog["home"] = {"kind": "home", "name": "回 Home", "station": HOME_STATION}
+            self._json(HTTPStatus.OK, catalog)
         elif self.path == "/api/plates":
             self._json(HTTPStatus.OK, {"plates": [
                 {"int2": key, **asdict(plate)} for key, plate in PLATES.items()
@@ -609,7 +619,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         try:
             if self.path == "/api/tasks":
                 task = queue.submit(payload)
-                self._json(HTTPStatus.ACCEPTED, {"task": task.view(), "message": "任务已登记"})
+                self._json(HTTPStatus.ACCEPTED, {
+                    "task": task.view(), "status_url": f"/api/tasks/{task.id}", "message": "任务已登记",
+                })
                 return
             if self.path == "/api/tasks/reorder":
                 queue.reorder(payload.get("task_ids"), payload.get("expected_order"))
@@ -617,6 +629,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                 queue.cancel(payload.get("task_id"))
             elif self.path == "/api/tasks/pause":
                 queue.pause()
+            elif self.path == "/api/tasks/recover":
+                self._recover_tasks(queue, payload)
+                return
             else:
                 queue.resume()
         except ValueError as exc:
@@ -626,6 +641,50 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._error(HTTPStatus.CONFLICT, str(exc))
             return
         self._json(HTTPStatus.OK, queue.view())
+
+    def _recover_tasks(self, queue: TaskQueue, payload: dict) -> None:
+        expected_order = payload.get("expected_order")
+        if payload.get("confirmed") is not True:
+            raise ValueError("请先现场核对设备、控制输入和盘的位置，并传入 confirmed: true")
+        if not isinstance(expected_order, list) or not all(isinstance(item, str) for item in expected_order):
+            raise ValueError("expected_order 必须是刷新时的等待任务 ID 列表")
+
+        server = self.server
+        workflow = server.workflow
+        assert workflow is not None
+        if not server.workflow_command.acquire(blocking=False):
+            raise QueueConflict("已有设备命令执行中，请等待结束")
+        try:
+            robot, agv = server.connection, server.agv_connection
+            if self._stale_connection(robot.id, payload) or self._stale_connection(
+                agv.id, payload, "agv_connection_id"
+            ):
+                raise QueueConflict("设备连接已变化，请刷新后重新确认")
+            arm, vehicle = robot.controller, agv.controller
+            if arm is None or vehicle is None or not agv.session_connected:
+                raise QueueConflict("请先配置机械臂并连接 AGV")
+            with server.agv_operation, server.operation:
+                vehicle_status = self._read_agv_status(vehicle.read_status, agv.feedback)
+                if vehicle_status is None:
+                    return
+                agv.feedback.save(vehicle_status)
+                workflow.require_vehicle_ready(AgvStatus(**vehicle_status))
+                arm_status = self._read_status(
+                    arm.read_status if robot.session_connected else arm.connect, robot.feedback
+                )
+                if arm_status is None:
+                    return
+                robot.feedback.save(arm_status)
+                workflow.require_robot_stopped(RobotStatus(**arm_status))
+                count = queue.recover(expected_order)
+                arm.blocked_reason = None
+                workflow.record_recovery()
+                server.task_report = None
+        except (StartRejected, AgvRejected) as exc:
+            raise QueueConflict(str(exc)) from exc
+        finally:
+            server.workflow_command.release()
+        self._json(HTTPStatus.OK, {**queue.view(), "message": f"已取消 {count} 条等待任务并恢复控制"})
 
     def _task_progress(self, message: str) -> None:
         self.server.task_report = TaskReport(self.path, message)
@@ -849,8 +908,8 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
 
         self._start_response(connection, result)
 
-    def _stale_connection(self, current: int, data: dict) -> bool:
-        revision = data.get("connection_id")
+    def _stale_connection(self, current: int, data: dict, field: str = "connection_id") -> bool:
+        revision = data.get(field)
         return type(revision) is not int or revision != current
 
     def _start_response(self, connection: Connection, result: dict) -> None:
@@ -1240,7 +1299,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         action = payload.get("action")
         try:
             if workflow is not None and action == "resume":
-                workflow.prepare_resume(self._workflow_robot_status(), controller.read_status())
+                workflow.prepare_resume(
+                    self._workflow_robot_status(), controller.read_status(), self._workflow_connection()
+                )
             result = controller.control_navigation(action)
         except ValueError as exc:
             self._agv_error(HTTPStatus.BAD_REQUEST, str(exc))

@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+HOME_STATION = "LM6"
+
 
 @dataclass(frozen=True)
 class Program:
@@ -9,11 +11,13 @@ class Program:
     station: str | None = None
     requires_plate: bool = False
     capability: str | None = None
+    int2_options: tuple[tuple[int, str], ...] = ()
+    int2_default: int | None = None
 
 
 PROGRAMS = {
     1: Program("IDLE"),
-    2: Program("酶标仪开机"),
+    2: Program("酶标仪电源", "LM1", int2_options=((0, "关机"), (1, "开机")), int2_default=1),
     3: Program("从标准盘架取盘", "LM4", True),
     4: Program("将盘放入中转位", "LM1", True),
     5: Program("将盘从中转位放入酶标仪 stage", "LM1", True),
@@ -59,14 +63,20 @@ PLATES = {
 }
 
 
-def validate_program(program_id: object, int2: object) -> Program:
+def validate_program(program_id: object, int2: object) -> tuple[Program, int | None]:
     if type(program_id) is not int or program_id not in PROGRAMS:
         raise ValueError("program_id 必须是 1–11 的整数")
     program = PROGRAMS[program_id]
+    if int2 is None:
+        int2 = program.int2_default
+    if program.int2_options:
+        if type(int2) is not int or int2 not in dict(program.int2_options):
+            raise ValueError("酶标仪电源 int2 必须是 0（关机）或 1（开机）")
+        return program, int2
     if int2 is None and not program.requires_plate:
-        return program
+        return program, None
     if type(int2) is not int or int2 not in PLATES:
         raise ValueError("int2 必须是测试盘序号 1–18")
     if program.capability and getattr(PLATES[int2], program.capability) is not True:
         raise ValueError(f"测试盘 {int2} 在 PDF 中未标注支持程序 {program_id}")
-    return program
+    return program, int2

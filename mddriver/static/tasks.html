@@ -40,38 +40,33 @@
 
     <section class="task-grid" aria-label="下发操作">
       <form id="program-form" class="card task-card" aria-labelledby="program-heading">
-        <h2 id="program-heading">执行程序</h2>
+        <h2 id="program-heading">下发任务</h2>
         <div class="field">
-          <label for="program-id">程序</label>
-          <select id="program-id" required disabled><option value="">选择程序</option></select>
+          <label for="program-id">任务</label>
+          <select id="program-id" required disabled><option value="">选择任务</option></select>
         </div>
         <div id="plate-field" class="field" hidden>
           <label for="plate-id">测试盘</label>
           <select id="plate-id" disabled><option value="">选择测试盘</option></select>
         </div>
-        <p id="program-station" class="task-note">选择程序后显示所需站点。</p>
-        <label class="confirmation"><input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled>我已确认现场允许执行此程序</label>
-        <p id="program-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
-        <button id="program-submit" class="button start-button" type="submit" disabled>下发程序</button>
-      </form>
-
-      <form id="navigation-form" class="card task-card" aria-labelledby="navigation-heading">
-        <h2 id="navigation-heading">AGV 导航</h2>
-        <div class="field">
-          <label for="station-id">目标站点</label>
-          <select id="station-id" required disabled><option value="">选择目标站点</option></select>
+        <div id="power-field" class="field" hidden>
+          <label for="power-action">电源操作</label>
+          <select id="power-action" disabled></select>
         </div>
-        <p id="navigation-note" class="task-note">导航前由服务确认机械臂 IDLE。</p>
-        <label class="confirmation"><input id="navigation-confirm" type="checkbox" aria-describedby="navigation-blocker" required disabled>我已确认现场允许移动 AGV</label>
-        <p id="navigation-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
-        <button id="navigation-submit" class="button start-button" type="submit" disabled>下发导航</button>
+        <p id="program-station" class="task-note">选择任务后显示所需工位。</p>
+        <label class="confirmation"><input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled><span id="program-confirm-text">我已确认现场允许执行此任务</span></label>
+        <p id="program-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
+        <button id="program-submit" class="button start-button" type="submit" disabled>任务加入队列</button>
       </form>
     </section>
 
     <section id="task-queue" class="card task-result" aria-labelledby="queue-heading" hidden>
       <div class="device-title">
         <h2 id="queue-heading">任务队列</h2>
-        <button id="queue-toggle" class="button refresh-button" type="button">暂停调度</button>
+        <div class="queue-actions">
+          <button id="queue-recover" class="button refresh-button" type="button" disabled>清空任务并恢复</button>
+          <button id="queue-toggle" class="button refresh-button" type="button">暂停调度</button>
+        </div>
       </div>
       <p id="queue-state" class="connection-message" role="status"></p>
       <p id="queue-current" class="task-note" role="status" hidden></p>

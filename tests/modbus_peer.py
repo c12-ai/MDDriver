@@ -39,6 +39,7 @@ class _FlexivModel:
         self.paused = False
         self.error = False
         self.persistent_fault = False
+        self.clear_feedback_on_finish = False
         self.motor_on = False
         self.plan_id = 0
         self.last_route: int | None = None
@@ -178,6 +179,9 @@ class _FlexivModel:
     def _finish_if_due(self) -> None:
         if self._running_until is not None and not self.running:
             self._running_until = None
+            if self.clear_feedback_on_finish:
+                self.plan_id = 0
+                self.motor_on = False
             self.program_request = self.motor_on
             self._pending_plan_id = None
             self._pending_route = None

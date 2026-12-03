@@ -23,12 +23,12 @@ class WorkflowExecution:
     def _execute_program(self, program_id: int, int2: int | None) -> dict:
         workflow = self.server.workflow
         assert workflow is not None
-        program = validate_program(program_id, int2)
+        program, int2 = validate_program(program_id, int2)
         self._require_start_connection(self.server.connection)
         vehicle = self._workflow_agv_status()
         robot = self._workflow_robot_status()
         workflow.require_vehicle_ready(vehicle)
-        workflow.require_robot_idle(robot, self.server.connection.id)
+        workflow.require_robot_stopped(robot)
         navigation = None
         if program.station is not None and vehicle.pose["current_station"] != program.station:
             navigation, trip = self._move_managed((program.station,), {}, vehicle, robot)
@@ -50,7 +50,7 @@ class WorkflowExecution:
             workflow = self.server.workflow
             assert workflow is not None
             workflow.require_vehicle_ready(vehicle)
-            workflow.require_robot_idle(robot, self.server.connection.id)
+            workflow.require_robot_stopped(robot)
             return {"outcome": "completed", "message": f"AGV 已在 {targets[0]} 并停稳"}, None
         return self._move_managed(targets, payload, vehicle, robot)
 
@@ -73,7 +73,7 @@ class WorkflowExecution:
                 or not vehicle.speed["is_stop"] or vehicle.navigation["task_status"] in ACTIVE_NAVIGATION
             )
             if not moving:
-                workflow.require_robot_idle(robot, self.server.connection.id)
+                workflow.require_robot_stopped(robot)
                 workflow.require_vehicle_ready(vehicle)
                 return
             self._task_progress("等待上一个任务完成")
@@ -86,18 +86,20 @@ class WorkflowExecution:
         assert workflow is not None
         self._task_progress(f"程序 {program_id} 已启动，等待完成反馈")
         deadline = monotonic() + 300
-        while True:
-            self._check_execution_open()
-            robot = self._workflow_robot_status()
-            if not robot.safety_ok or not robot.remote or robot.paused or robot.fault:
-                raise WorkflowUnknown(f"程序 {program_id} 运行中出现急停、故障、暂停或远程模式变化")
-            if robot.plan_id != program_id:
-                raise WorkflowUnknown(f"程序 {program_id} 的工程回读已变为 {robot.plan_id}")
-            if workflow._ready(robot):
-                return
-            if monotonic() >= deadline:
-                raise TimeoutError(f"等待程序 {program_id} 完成反馈超时")
-            sleep(0.2)
+        try:
+            while True:
+                self._check_execution_open()
+                robot = self._workflow_robot_status()
+                if not robot.safety_ok or not robot.remote or robot.paused or robot.fault:
+                    raise WorkflowUnknown(f"程序 {program_id} 运行中出现急停、故障、暂停或远程模式变化")
+                if not robot.running:
+                    return
+                if monotonic() >= deadline:
+                    raise TimeoutError(f"等待程序 {program_id} 完成反馈超时")
+                sleep(0.2)
+        except Exception:
+            workflow.invalidate_completion()
+            raise
 
     def _require_start_connection(self, connection: Connection) -> RobotController:
         if connection.controller is None or not connection.session_connected:
@@ -115,7 +117,7 @@ class WorkflowExecution:
         vehicle = self._workflow_agv_status()
         with self.server.operation:
             robot = controller.read_status()
-            workflow.require_robot_idle(robot, connection.id)
+            workflow.require_robot_stopped(robot)
             routes = workflow.prepare_program(PROGRAMS[program_id], int2, robot, vehicle, connection.id)
             connection.feedback.save(None)
             result = controller.start(routes=routes, plan_id=program_id)
@@ -133,7 +135,7 @@ class WorkflowExecution:
             robot = self._workflow_robot_status()
             if not robot.safety_ok or not robot.remote or robot.paused or robot.fault:
                 raise StartRejected("IDLE 执行中出现急停、故障、暂停或远程模式变化")
-            if robot.plan_id == IDLE_PROGRAM and robot.request and robot.motor and not robot.running:
+            if not robot.running:
                 return robot
             if monotonic() >= deadline:
                 raise TimeoutError(
@@ -180,8 +182,8 @@ class WorkflowExecution:
         assert workflow is not None
         agv = self.server.agv_connection.controller
         assert agv is not None
-        robot_connection, _ = connection = self._workflow_connection()
-        workflow.require_robot_idle(robot, robot_connection)
+        connection = self._workflow_connection()
+        workflow.require_robot_stopped(robot)
         workflow.require_vehicle_ready(vehicle)
         source = vehicle.pose["current_station"]
         if payload.get("source_id") not in (None, "", source or "SELF_POSITION"):
@@ -194,7 +196,11 @@ class WorkflowExecution:
             if idle["outcome"] != "started":
                 raise StartRejected(idle["message"])
             self._task_progress("等待机械臂 IDLE 完成")
-            robot = self._wait_for_idle()
+            try:
+                robot = self._wait_for_idle()
+            except Exception:
+                workflow.invalidate_completion()
+                raise
 
         self._task_progress(f"正在下发 AGV 导航至 {targets[-1]}")
         self._check_execution_open()
@@ -208,9 +214,9 @@ class WorkflowExecution:
                     angle=payload.get("angle"), method=payload.get("method"),
                 )
             except AgvDispatchUnknown:
-                workflow.record_navigation(source, targets[-1], None)
+                workflow.record_navigation(source, targets[-1], connection, None)
                 raise
-            trip = workflow.record_navigation(source, targets[-1], result.get("status"))
+            trip = workflow.record_navigation(source, targets[-1], connection, result.get("status"))
         return result, trip
 
     def _workflow_agv_status(self) -> AgvStatus:

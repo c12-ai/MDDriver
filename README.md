@@ -31,7 +31,7 @@ curl -fsS "$MD_API/api/agv/config"
 
 | 查询 | 返回 |
 | --- | --- |
-| `GET /api/programs` | `programs`，含 `program_id`、名称、要求的站点及测试盘条件 |
+| `GET /api/programs` | `programs` 包含程序、站点及测试盘条件。程序 2 返回 `int2_options` 和 `int2_default`。流程模式还返回 `home`，含任务类型、名称和固定站点。 |
 | `GET /api/plates` | `plates`，含 `int2`、名称及能力，源表中的空白名称和按钮栏返回 `null` |
 | `GET /api/status` | 机械臂实时 `status`，含 `plan_id`、`running`、`request`、`motor` 等反馈 |
 | `GET /api/agv/status` | AGV 实时 `status`，含站点、定位、车速及导航状态 |
@@ -41,35 +41,55 @@ curl -fsS "$MD_API/api/agv/config"
 ### 提交与管理任务队列
 
 1. 读取两个设备的配置和状态。执行任务需要两台设备已连接，且机械臂反馈允许启动。需要先核对待执行任务时，用 `md_post /api/tasks/pause '{}'` 暂停调度。
-2. 确认现场允许执行后，通过 `POST /api/tasks` 提交一条程序或导航任务。下面两条命令分别登记从 LM4 取 2 号盘、前往 LM6 的任务。每条请求需要 `confirmed: true`。
-3. 保存 HTTP `202 Accepted` 响应中的 `task.id`，通过 `GET /api/tasks` 跟踪这条任务。在暂停状态下，核对 `pending` 的顺序后执行 `md_post /api/tasks/resume '{}'` 开始调度。
+2. 确认现场允许执行后，通过 `POST /api/tasks` 提交一条程序或回 Home 任务。下面两条命令分别登记从 LM4 取 2 号盘、返回 Home 的任务。每条请求需要 `confirmed: true`。
+3. 保存 HTTP `202 Accepted` 响应中的 `status_url`，用 `GET` 轮询这条任务。在暂停状态下，核对 `pending` 的顺序后执行 `md_post /api/tasks/resume '{}'` 开始调度。
 
 ```bash
 md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":3,"int2":2}'
-md_post /api/tasks '{"kind":"navigate","confirmed":true,"target_ids":["LM6"]}'
+md_post /api/tasks '{"kind":"home","confirmed":true}'
 curl -fsS "$MD_API/api/tasks"
 ```
 
-入队请求使用 `kind` 和任务参数。导航的 `target_ids` 是按行驶顺序排列的 1–16 个站点 ID，当前常用站点为 `LM1`、`LM4`、`LM6`。可选字段有 `source_id`（指定时须与当前站点一致）、`max_speed`（0.05–3.0 m/s）、`angle`（±2π rad）和 `method`（`forward` 或 `backward`）。需要安全重试入队请求时，首次提交就带上唯一的 `request_id`（1–128 字符）。同一个 `request_id` 搭配相同任务参数重试会返回已有的 `task.id`，有效范围为本次服务中仍可查询的任务。参数不同则返回 409。
+`kind: "home"` 由服务固定派往 LM6。服务先确认机械臂 IDLE，再调度 AGV，并在确认到站且停稳后完成任务。若 AGV 已在 LM6 且设备状态正常，任务直接完成。
+
+调用方也可通过 `kind: "navigate"` 提交自定义导航。`target_ids` 为按行驶顺序排列的 1–16 个站点 ID。可选字段有 `source_id`（指定时须与当前站点一致）、`max_speed`（0.05–3.0 m/s）、`angle`（±2π rad）和 `method`（`forward` 或 `backward`）。需要安全重试入队请求时，首次提交就带上唯一的 `request_id`（1–128 字符）。同一个 `request_id` 搭配相同任务参数重试会返回已有的 `task.id`，有效范围为本次服务中仍可查询的任务。参数不同则返回 409。
 
 | 方法和路径 | 请求与结果 |
 | --- | --- |
-| `POST /api/tasks` | 登记单条任务，返回 `202` 和 `task`。任务含 `id`、`kind`、`parameters`、`state` 和 `message`。 |
+| `POST /api/tasks` | 登记单条任务，返回 `202`、`task` 和相对地址 `status_url`。任务含 `id`、`kind`、`parameters`、`state` 和 `message`。 |
 | `GET /api/tasks` | 返回执行中任务 `active`（无任务时为 `null`）、等待列表 `pending`、最近结束记录 `history`，以及 `paused` 和 `pause_reason`。 |
+| `GET /api/tasks/{task_id}` | 查询单条任务，返回 `task`、队列的 `paused` 和 `pause_reason`。任务 ID 不存在或已超出保留范围时返回 `404`。 |
 | `POST /api/tasks/reorder` | `{"expected_order":["id-A","id-B"],"task_ids":["id-B","id-A"]}`。分别传入读取时和调整后的完整等待顺序，使用 `pending` 中的实际 ID。等待队列已变化时，返回 409，重新读取后再调整。 |
 | `POST /api/tasks/cancel` | `{"task_id":"id-A"}`。取消指定的等待任务，记录为 `cancelled`。 |
 | `POST /api/tasks/pause`、`POST /api/tasks/resume` | 传 `{}` 暂停或恢复调度。暂停期间，已在 `active` 的任务可以继续执行至结束。 |
+| `POST /api/tasks/recover` | 现场核对后，取消所有等待任务，清除软件控制锁和暂停原因。请求与条件见下文。 |
 
 队列操作成功后返回更新后的队列视图。机械臂与 AGV 一次共用一个执行名额，最多有 100 条未结束任务，最近结束记录最多保留 30 条。服务重启时队列和记录清空。
 
-用 `task.state` 判断进展。`queued` 表示等待，`running` 包括联锁检查、IDLE、导航及实际动作，`completed` 表示已确认完成。`failed` 或 `unknown` 会暂停调度并保留后续任务。启动前发现设备未连接或配置变更等情况时，任务可留在 `pending` 并暂停调度。先查看 `message`、`pause_reason` 和现场反馈，再决定调整队列或恢复调度。
+轮询单条任务时，将下发回执里的 `status_url` 拼到服务地址后。`task.state` 为 `queued` 时表示等待，`running` 包括联锁检查、IDLE、导航及实际动作，`task.message` 显示当前步骤。收到 `completed`、`failed`、`unknown` 或 `cancelled` 时可结束轮询。`failed` 或 `unknown` 会暂停调度并保留后续任务。启动前发现设备未连接或配置变更等情况时，任务可留在 `pending` 并暂停调度。先查看 `message`、`pause_reason` 和现场反馈，再决定调整队列或恢复调度。
+
+```bash
+curl -fsS "$MD_API/api/tasks/<task_id>"
+```
+
+### 清空等待任务并恢复控制
+
+出现「控制结果未确认」时，先在现场核对机械臂控制输入、盘的位置和两台设备是否停稳，再在 `/tasks` 的「任务队列」点击「清空任务并恢复」。恢复时读取实时反馈，要求机械臂处于远程模式、无故障、无急停且无程序运行或暂停。AGV 须结束导航、停稳、定位有效且无急停。若现场确有设备故障，先在设备端处理。
+
+API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connection_id` 取两个设备配置的当前版本。`expected_order` 使用 `GET /api/tasks` 返回的完整等待 ID 顺序，队列空时传 `[]`。
+
+```json
+{"confirmed":true,"connection_id":101,"agv_connection_id":102,"expected_order":["id-A","id-B"]}
+```
+
+成功后返回 `200` 和更新后的队列。等待任务记录为 `cancelled`，可在「最近任务」查看。恢复操作只读设备反馈，清理服务内的控制锁和任务状态。需要继续工作时重新下发任务。设备正在执行、反馈未满足条件、连接版本或等待队列已变化时保持锁定。`/api/tasks/resume` 仅恢复队列调度。
 
 ### 程序、站点与完成判据
 
 | 程序 ID | 操作 | 站点 |
 | --- | --- | --- |
 | 1 | IDLE | 无指定站点 |
-| 2 | 酶标仪开机 | 无指定站点 |
+| 2 | 酶标仪电源（开机或关机） | LM1 |
 | 3 | 从标准盘架取盘 | LM4 |
 | 4 | 将盘放入中转位 | LM1 |
 | 5 | 从中转位取盘并放入酶标仪 stage | LM1 |
@@ -80,12 +100,20 @@ curl -fsS "$MD_API/api/tasks"
 | 10 | 将盘放回标准盘架 | LM4 |
 | 11 | 从 stage 取盘，按下盘上按钮后放回 | LM1 |
 
-`program_id` 通过 `IntIn0` 写入工程 ID。`int2` 通过 `IntIn2` 写入 1–18 的盘号，程序 3–11 必填，程序 1–2 可省略。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（13、15、17 号盘），程序 11 检查按钮能力（1、2 号盘）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
+`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（13、15、17 号盘），程序 11 检查按钮能力（1、2 号盘）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
+
+确认现场允许关机后，可通过以下请求登记关机任务。在手动任务页选择程序 2 后，也可从「电源操作」选择开机或关机。
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
+```
 
 1. **启动前检查**。AGV 导航未结束或未停稳时，服务阻止机械臂动作。上一个机械臂程序尚未完成时，服务阻止下一条设备动作。
-2. **移动前完成 IDLE**。程序需要换站或请求 AGV 导航时，服务自动执行 IDLE，已有同一设备连接下的有效 IDLE 则复用。默认反馈满足 `IntOut0=1`、`BitOut2=1`（请求程序）、`BitOut3=0`（程序停止）、`BitOut6=1`（电机使能），且远程模式、急停、暂停和故障检查通过后，才派发 AGV 导航。等待 IDLE 最多 120 秒。
-3. **到站后启动程序**。服务等待 AGV 导航完成、目标站点相符、定位有效且停稳，等待上限为 300 秒。程序启动前会再校验一次站点和车辆状态。服务在 AGV 移动后自动置 `BitIn12=true` 以启动二次定位。二次定位随程序确认完成、AGV 保持原位后，后续程序使用 `false`。调用方只需传 `program_id` 和适用的 `int2`。
-4. **等待队列任务完成**。机械臂收到本次启动反馈后，服务最多再等待 300 秒，确认工程 ID 相符、`running=false`、`request=true`、`motor=true` 且安全检查通过。导航任务在到站确认后完成。若单站点导航的目标已是当前站点，队列会检查设备状态并可直接记录完成。
+2. **移动前完成 IDLE**。程序需要换站或请求 AGV 导航时，服务自动执行 IDLE，已有同一设备连接下的有效 IDLE 则复用。服务先确认程序 1 的运行反馈，再等待 `running=false`（默认 `BitOut3=0`），并检查远程模式、急停、暂停和故障。等待 IDLE 最多 120 秒。
+3. **到站后启动程序**。服务等待 AGV 导航完成、目标站点相符、定位有效且停稳，等待上限为 300 秒。程序启动前会再校验一次站点和车辆状态。服务启动、执行「清空任务并恢复」，或发现 AGV 移动后，都会记录为未标定，下一次启动机械臂程序时自动写入 `BitIn12=true`。确认该程序结束且 AGV 保持原位后，后续程序使用 `false`。调用方只需传 `program_id` 和适用的 `int2`。
+4. **等待队列任务完成**。服务确认本次程序已启动后，最多再等待 300 秒。`running=false` 且安全检查通过即确认完成，停机时工程 ID 可以归零。下一次程序启动时仍按启动握手校验工程 ID、程序请求和电机状态。导航任务在到站确认后完成。若单站点导航的目标已是当前站点，队列会检查设备状态并可直接记录完成。
+
+`BitOut3` 是程序运动反馈。IDLE 全程没有运动时，`BitOut3` 持续为 `0`，此类 IDLE 需要控制器提供本次执行确认或可靠的安全到位反馈，才能据此放行 AGV。
 
 ### 设备连接、设置与直接下发
 
@@ -103,7 +131,7 @@ curl -fsS "$MD_API/api/tasks"
 
 既有客户端可在队列空闲时直接下发。`POST /api/programs/start` 使用 `{"connection_id":101,"program_id":3,"int2":2,"confirmed":true}`，经过联锁后返回 `outcome: "started"`。`POST /api/agv/navigate` 使用 `{"connection_id":102,"target_ids":["LM6"],"confirmed":true}`，车辆接收导航后返回 `outcome: "dispatched"`。若单站点导航的目标已是当前站点，直接调用返回 400。收到启动或派发响应后，继续查询设备反馈确认动作完成。跨站启动可能等待 IDLE 和到站，客户端需为这些步骤留足超时。
 
-`GET /api/tasks/current` 返回当前或最近一次直接下发的 `task`，包括 `path`、`message`、`http_status` 和 `outcome`。请求处理中 `http_status` 为 `null`。客户端断开后仍可查询，队列任务使用 `GET /api/tasks` 查询。
+`GET /api/tasks/current` 返回当前或最近一次直接下发的 `task`，包括 `path`、`message`、`http_status` 和 `outcome`。请求处理中 `http_status` 为 `null`。客户端断开后仍可查询。需要按 ID 查询到动作结束时，使用 `POST /api/tasks` 提交并轮询返回的 `status_url`。
 
 `POST /api/agv/control` 使用 `{"connection_id":102,"action":"pause"}` 向 AGV 发送导航控制。`action` 可为 `pause`、`resume`、`cancel` 或 `clear_errors`。队列调度的暂停与恢复使用 `/api/tasks/pause` 和 `/api/tasks/resume`。
 
@@ -112,7 +140,7 @@ curl -fsS "$MD_API/api/tasks"
 ### 网页下发示例
 
 1. 打开 `http://127.0.0.1:8082/tasks`，或从其他设备访问 `http://<Mac 当前 IPv4>:8082/tasks`，按页面提示连接已配置的机械臂和 AGV。
-2. 选择程序和适用测试盘，或选择 AGV 目标站点。确认现场条件后加入任务队列。
+2. 选择程序或「回 Home」。程序需要盘号或电源操作时，填入对应选项。确认现场条件后加入队列，由服务确定目标站点。
 3. 在「任务队列」查看当前步骤和最近结果，可上移、下移或取消等待任务，也可暂停或恢复调度。展开「查看 API 请求和响应」可核对提交和队列操作的返回。
 
 ## 打开工作台
