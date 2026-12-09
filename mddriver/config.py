@@ -4,6 +4,7 @@ import tomllib
 from dataclasses import asdict, dataclass, fields
 from ipaddress import ip_address
 from pathlib import Path
+from typing import Any, TypeGuard
 
 CONTROL_ADDRESS = 4
 INPUT_BIT_COIL_BASE = 64
@@ -19,6 +20,15 @@ INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
 FLOAT32_MAX = 3.4028234663852886e38
 
+# Camera handshake. BitOut21/22/23 (HR 203, inside the existing FC03 read) tell the service the robot is
+# in position for that camera. BitIn20/21 (HR 5, FC05 coils 84/85) are one-shot replies that always fall
+# back to 0.
+VISION_TRIGGER_BITS = {21: "left", 22: "Head", 23: "right"}
+VISION_BUTTON_PRESSED_BIT = 30  # BitOut30 (HR 203 bit 14): the robot has pressed the button
+VISION_CONTINUE_BIT = 20
+VISION_RETRY_BUTTON_BIT = 21
+VISION_DEFAULT_PULSE_SECONDS = 0.8
+
 
 @dataclass(frozen=True)
 class Inputs:
@@ -27,6 +37,8 @@ class Inputs:
     validate: int = 3
     motor_on: int = 4
     clear_error: int | None = 6
+    pause: int | None = None
+    stop: int | None = None
 
 
 @dataclass(frozen=True)
@@ -89,11 +101,15 @@ class RobotConfig:
         return f"{self.host}:{self.port} · Unit {self.unit_id}"
 
 
-def _int_between(value: object, minimum: int, maximum: int) -> bool:
+def _int_between(value: object, minimum: int, maximum: int) -> TypeGuard[int]:
     return type(value) is int and minimum <= value <= maximum
 
 
-def is_route_value(value: object) -> bool:
+def _is_real_number(value: object) -> TypeGuard[int | float]:
+    return type(value) is int or type(value) is float
+
+
+def is_route_value(value: object) -> TypeGuard[int]:
     return _int_between(value, INT32_MIN, INT32_MAX)
 
 
@@ -167,7 +183,7 @@ def parse_write_item(data: object) -> WriteItem:
     if not isinstance(data, dict):
         raise ValueError("写入项必须是对象")
     value_type = data.get("type")
-    if value_type not in ("int", "bool", "float"):
+    if not isinstance(value_type, str) or value_type not in ("int", "bool", "float"):
         raise ValueError("数据类型仅支持 int、bool 或 float")
 
     has_index = "index" in data and data["index"] is not None
@@ -196,7 +212,7 @@ def parse_write_item(data: object) -> WriteItem:
         parsed_value = raw_value
     else:
         if (
-            type(raw_value) not in (int, float)
+            not _is_real_number(raw_value)
             or not math.isfinite(float(raw_value))
             or abs(float(raw_value)) > FLOAT32_MAX
         ):
@@ -225,26 +241,51 @@ def parse_route_items(raw: object) -> tuple[WriteItem, ...]:
     return tuple(parse_write_item(item) for item in raw)
 
 
-def _parse_bits(data: dict, bit_type: type[Inputs] | type[Outputs], name: str):
+def _parse_bits(
+    data: dict, bit_type: type[Inputs] | type[Outputs], name: str, base: Inputs | None = None
+):
     names = {field.name for field in fields(bit_type)}
     table = data.get(name)
-    if bit_type is Inputs and isinstance(table, dict) and "clear_error" not in table:
-        defaults = asdict(Inputs())
-        default_clear = defaults.pop("clear_error")
+    optional = {"clear_error", "pause", "stop"} if bit_type is Inputs else set()
+    if bit_type is Inputs and isinstance(table, dict):
+        defaults = {key: value for key, value in asdict(Inputs()).items() if key not in optional}
         # An older custom mapping gives no evidence about its fault-reset input.
-        table = {**table, "clear_error": default_clear if table == defaults else None}
+        clear_error = Inputs().clear_error if {k: v for k, v in table.items() if k not in optional} == defaults else None
+        bindings = base or Inputs()
+        table = {"clear_error": clear_error, "pause": bindings.pause, "stop": bindings.stop, **table}
     if not isinstance(table, dict) or table.keys() != names:
         raise ValueError(f"[{name}] 必须填写：{', '.join(sorted(names))}")
     values = [
         value
         for key, value in table.items()
-        if not (bit_type is Inputs and key == "clear_error" and value is None)
+        if not (key in optional and value is None)
     ]
     if not all(_int_between(value, 0, 255) for value in values):
         raise ValueError(f"[{name}] 位号必须是 0–255 的整数")
     if len(set(values)) != len(values):
         raise ValueError(f"[{name}] 位号不能重复")
-    return bit_type(**table)
+    validated: dict[str, int] = {
+        key: value for key, value in table.items() if _int_between(value, 0, 255)
+    }
+    if bit_type is Inputs:
+        return Inputs(
+            start=validated["start"],
+            allow_move=validated["allow_move"],
+            validate=validated["validate"],
+            motor_on=validated["motor_on"],
+            clear_error=validated.get("clear_error"),
+            pause=validated.get("pause"),
+            stop=validated.get("stop"),
+        )
+    return Outputs(
+        safety_ok=validated["safety_ok"],
+        remote=validated["remote"],
+        request=validated["request"],
+        running=validated["running"],
+        paused=validated["paused"],
+        fault=validated["fault"],
+        motor=validated["motor"],
+    )
 
 
 def _parse_robot_settings(data: dict, base: RobotConfig | None = None) -> dict:
@@ -265,7 +306,7 @@ def _parse_robot_settings(data: dict, base: RobotConfig | None = None) -> dict:
             raise ValueError(f"{label}必须填写 {minimum}–{maximum} 的整数")
         values[name] = value
     if "inputs" in data:
-        values["inputs"] = _parse_bits(data, Inputs, "inputs")
+        values["inputs"] = _parse_bits(data, Inputs, "inputs", fallback.inputs)
     else:
         values["inputs"] = fallback.inputs
     if "outputs" in data:
@@ -349,23 +390,21 @@ def load_robot_config(path: Path) -> RobotConfig:
     if data.keys() - allowed:
         raise ValueError(f"未知配置项：{', '.join(sorted(data.keys() - allowed))}")
     connection = _connection_fields(data, require_all=True)
-    extra = {}
+    extra: dict[str, Any] = {}
     for name, minimum, maximum in (
         ("io_timeout", 0.05, 10),
         ("step_timeout", 0.1, 60),
         ("poll_interval", 0.01, 1),
     ):
         if name in data:
-            if type(data[name]) not in (int, float) or not minimum <= data[name] <= maximum:
+            raw_timeout = data[name]
+            if not _is_real_number(raw_timeout) or not minimum <= raw_timeout <= maximum:
                 raise ValueError(f"{name} 必须是 {minimum}–{maximum} 秒")
-            extra[name] = data[name]
-    return RobotConfig(
-        **(
-            connection
-            | extra
-            | {
-                "inputs": _parse_bits(data, Inputs, "inputs"),
-                "outputs": _parse_bits(data, Outputs, "outputs"),
-            }
-        )
-    )
+            extra[name] = raw_timeout
+    merged: dict[str, Any] = {
+        **connection,
+        **extra,
+        "inputs": _parse_bits(data, Inputs, "inputs"),
+        "outputs": _parse_bits(data, Outputs, "outputs"),
+    }
+    return RobotConfig(**merged)

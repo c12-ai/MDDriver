@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future
-from dataclasses import dataclass
 import math
 import threading
 import time
+from concurrent.futures import Future
+from dataclasses import dataclass
 
 from pymodbus.constants import ExcCodes
 from pymodbus.datastore import ModbusDeviceContext, ModbusServerContext
@@ -15,7 +15,6 @@ from pymodbus.server import ModbusTcpServer
 
 from mddriver.config import (
     CONTROL_ADDRESS,
-    INPUT_INT_BASE,
     INPUT_INT_COUNT,
     STATUS_ADDRESS,
     STATUS_REGISTER_COUNT,
@@ -46,6 +45,7 @@ class _FlexivModel:
         self.control_word = 0
         self.coils: dict[int, bool] = {}
         self.holding_writes: dict[int, tuple[int, ...]] = {}
+        self.vision_bits: set[int] = set()  # BitOut numbers the simulated robot currently holds high
         self.reads: list[tuple[int, int, int]] = []
         self.write_log: list[tuple[int, int, tuple[int, ...]]] = []
         self._pending_plan_id: int | None = None
@@ -53,6 +53,7 @@ class _FlexivModel:
         self._pending_custom_route = False
         self._plan_confirmed = False
         self._running_until: float | None = None
+        self._paused_remaining: float | None = None
         self._lock = threading.Lock()
 
     @property
@@ -65,11 +66,7 @@ class _FlexivModel:
         return [(address, values) for fc, address, values in self.write_log if fc == 0x10]
 
     def read_holding(self, address: int, count: int) -> list[int] | ExcCodes:
-        if (
-            address < STATUS_ADDRESS
-            or count < 1
-            or address + count > STATUS_ADDRESS + STATUS_REGISTER_COUNT
-        ):
+        if address < STATUS_ADDRESS or count < 1 or address + count > STATUS_ADDRESS + STATUS_REGISTER_COUNT:
             return ExcCodes.ILLEGAL_ADDRESS
         with self._lock:
             self.reads.append((0x03, address, count))
@@ -88,9 +85,11 @@ class _FlexivModel:
             for bit, active in signals.items():
                 if active:
                     feedback[bit // 16] |= 1 << (bit % 16)
-            feedback.extend([self.plan_id & 0xffff, (self.plan_id >> 16) & 0xffff])
+            for bit in self.vision_bits:
+                feedback[bit // 16] |= 1 << (bit % 16)
+            feedback.extend([self.plan_id & 0xFFFF, (self.plan_id >> 16) & 0xFFFF])
             offset = address - STATUS_ADDRESS
-            return feedback[offset:offset + count]
+            return feedback[offset : offset + count]
 
     def write_holding(self, address: int, words: tuple[int, ...]) -> ExcCodes | None:
         control = CONTROL_ADDRESS <= address < CONTROL_ADDRESS + 16 and len(words) == 1
@@ -103,8 +102,8 @@ class _FlexivModel:
             self.holding_writes[address] = words
             if control:
                 shift = 16 * (address - CONTROL_ADDRESS)
-                previous = self.control_word >> shift & 0xffff
-                self.control_word = (self.control_word & ~(0xffff << shift)) | (words[0] << shift)
+                previous = self.control_word >> shift & 0xFFFF
+                self.control_word = (self.control_word & ~(0xFFFF << shift)) | (words[0] << shift)
                 rising = words[0] & ~previous
                 for bit in range(16):
                     if rising & (1 << bit):
@@ -135,10 +134,13 @@ class _FlexivModel:
             self._pending_custom_route = True
             if 64 <= address < 320:
                 bit = address - 64
+                previous = bool(self.control_word & (1 << bit))
                 if flag:
                     self.control_word |= 1 << bit
                 else:
                     self.control_word &= ~(1 << bit)
+                if flag and not previous:
+                    self._rise(bit)
 
     def _rise(self, address: int) -> None:
         if not self.emergency_healthy or not self.remote:
@@ -146,6 +148,27 @@ class _FlexivModel:
         inputs = self._inputs
         if address == inputs.clear_error and not self.persistent_fault:
             self.error = False
+        if address == inputs.pause and self.running:
+            assert self._running_until is not None
+            self._paused_remaining = self._running_until - time.monotonic()
+            self._running_until = None
+            self.paused = True
+        if address == inputs.stop and (self.running or self.paused):
+            self._running_until = time.monotonic() - 1
+            self.paused = False
+            self._paused_remaining = None
+            self._finish_if_due()
+        if (
+            address == inputs.start
+            and self.paused
+            and self._paused_remaining is not None
+            and not self.error
+            and self.motor_on
+            and self.control_word & (1 << inputs.allow_move)
+        ):
+            self._running_until = time.monotonic() + self._paused_remaining
+            self._paused_remaining = None
+            self.paused = False
         if self.error or self.running or self.paused:
             return
         if address == inputs.motor_on and not self.motor_on:
@@ -154,7 +177,8 @@ class _FlexivModel:
         if not self.motor_on:
             return
         has_route = (
-            self._pending_route is not None or self._pending_custom_route
+            self._pending_route is not None
+            or self._pending_custom_route
             or self._pending_plan_id in self.plans_without_route
         )
         if (
@@ -208,9 +232,9 @@ class _FlexivContext(ModbusDeviceContext):
             return self.model.read_coils(address, count)
         return ExcCodes.ILLEGAL_FUNCTION
 
-    def setValues(self, func_code: int, address: int, values: list[int]):
+    def setValues(self, func_code: int, address: int, values: list[int] | list[bool]):
         if func_code == 0x10:
-            return self.model.write_holding(address, tuple(values))
+            return self.model.write_holding(address, tuple(int(v) for v in values))
         if func_code == 0x05 and len(values) == 1:
             return self.model.write_coil(address, bool(values[0]))
         return ExcCodes.ILLEGAL_FUNCTION
@@ -229,8 +253,8 @@ class FlexivSimulator:
         route_index: int = 3,
         run_seconds: float = 3.0,
         *,
-        inputs: Inputs = Inputs(),
-        outputs: Outputs = Outputs(),
+        inputs: Inputs | None = None,
+        outputs: Outputs | None = None,
         plans_without_route: tuple[int, ...] = (),
     ):
         if not 2 <= route_index <= INPUT_INT_COUNT - 1:
@@ -238,7 +262,7 @@ class FlexivSimulator:
         if not math.isfinite(run_seconds) or run_seconds <= 0:
             raise ValueError("模拟运行时长必须为正")
         self.model = _FlexivModel(
-            RobotConfig(route_index=route_index, inputs=inputs, outputs=outputs),
+            RobotConfig(route_index=route_index, inputs=inputs or Inputs(), outputs=outputs or Outputs()),
             run_seconds,
             plans_without_route,
         )
@@ -255,11 +279,7 @@ class FlexivSimulator:
         if self._server is not None:
             raise RuntimeError("模拟器已启动")
         ready: Future[_RunningServer] = Future()
-        self._thread = threading.Thread(
-            target=self._run,
-            args=(ready,),
-            daemon=True,
-        )
+        self._thread = threading.Thread(target=self._run, args=(ready,), daemon=True)
         self._thread.start()
         try:
             self._server = ready.result()
@@ -289,6 +309,8 @@ class FlexivSimulator:
         server = ModbusTcpServer(context, address=("127.0.0.1", 0))
         try:
             await server.serve_forever(background=True)
+            assert isinstance(server.transport, asyncio.Server)
+            assert server.transport.sockets
             port = server.transport.sockets[0].getsockname()[1]
             stop = asyncio.Event()
             ready.set_result(_RunningServer(asyncio.get_running_loop(), stop, port))

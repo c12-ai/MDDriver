@@ -4,6 +4,8 @@
 
 ## 流程 API
 
+> 相机与视觉检测（`/api/v1/*`）的下游调用说明见下文「下游调用指南：相机与视觉检测 API」。`/docs`（OpenAPI）只包含 `/api/v1/*` 与 `/api/preview/state`，本节的机械臂 / AGV / 队列接口以本文为准。
+
 Mac 本机访问 `http://127.0.0.1:8082`。局域网设备使用 Mac 当前的 IPv4 地址和 `8082` 端口。服务监听 `0.0.0.0`，切换网络后更新客户端使用的地址即可。流程 API 使用 HTTP，当前无需鉴权。
 
 ### 访问服务与查询状态
@@ -99,8 +101,9 @@ API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connect
 | 9 | 从中转位取盘 | LM1 |
 | 10 | 将盘放回标准盘架 | LM4 |
 | 11 | 从 stage 取盘，按下盘上按钮后放回 | LM1 |
+| 12 | 视觉拍照检测（`int3`：1 开关机拍照，2 stage 放入检测拍照） | LM1 |
 
-`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（13、15、17 号盘），程序 11 检查按钮能力（1、2 号盘）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
+`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（13、15、17 号盘），程序 11 检查按钮能力（1、2 号盘）。程序 12 不使用盘号，用 `int3`（`IntIn3`，HR 26–27）选择拍照类型，默认 1。程序 11、12 需要相机握手，请通过 `/api/v1/vision-tasks` 提交（见「下游调用指南」）。`POST /api/tasks` 与 `POST /api/programs/start` 可附带可选的 `force_calibration: true`，强制本次启动写 `BitIn12=true`（AGV 移动后的首次启动总会自动标定）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
 
 确认现场允许关机后，可通过以下请求登记关机任务。在手动任务页选择程序 2 后，也可从「电源操作」选择开机或关机。
 
@@ -135,6 +138,28 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
 
 `POST /api/agv/control` 使用 `{"connection_id":102,"action":"pause"}` 向 AGV 发送导航控制。`action` 可为 `pause`、`resume`、`cancel` 或 `clear_errors`。队列调度的暂停与恢复使用 `/api/tasks/pause` 和 `/api/tasks/resume`。
 
+### 暂停、继续、停止、清错与机械臂速度
+
+使用 `POST /api/robot/control`。从 `GET /api/config` 取当前机械臂 `connection_id`，并传入 `confirmed: true`。以下命令将速度倍率设为 35%，请替换示例中的连接版本。
+
+手动工作台的「机械臂」卡片也提供暂停、继续、停止、清错和速度设置。操作结果显示在卡片下方，完整请求及响应可在「请求结果」展开查看。
+
+```bash
+md_post /api/robot/control '{"connection_id":101,"confirmed":true,"action":"set_speed","speed":35}'
+```
+
+| `action` | 现场输入 | 成功判据 |
+| --- | --- | --- |
+| `pause` | `BitIn5` 上升沿 | `paused=true`。活动任务继续占用队列，查询显示已暂停。 |
+| `resume` | 启动信号（现场 `BitIn0`）上升沿 | 原程序处于暂停状态且 AGV 停稳、定位有效、仍在原工位，才允许继续。确认 `running=true` 且 `paused=false` 后返回成功，沿用原任务 ID。 |
+| `stop` | `BitIn1` 上升沿 | `running=false` 且 `paused=false`。活动任务标记 `cancelled`，队列暂停，核对现场后可恢复调度。 |
+| `clear_errors` | `BitIn6` 上升沿 | 已停止且 `fault=false`。队列和软件控制锁按各自的恢复接口处理。 |
+| `set_speed` | `IntIn1`（HR 22–23） | `speed` 为整数百分比 1–100。`outcome: "acknowledged"` 表示控制器已应答写入。 |
+
+脉冲操作返回 `outcome: "confirmed"` 和机械臂反馈。`resume` 继续已暂停的机械臂程序，恢复队列调度使用 `POST /api/tasks/resume`。运行中可暂停、停止或设置速度，启动握手占用 Modbus 会话时返回 409。控制结果未知时返回 502，需要核对设备反馈。软件停止使用控制器的「停止程序」指令。
+
+位号按 Elements「远程模式 → Modbus TCP」绑定填写到 `robot.local.toml` 的 `[inputs]`，对应键为 `pause`、`stop` 和 `clear_error`。速度范围与上升沿定义见 [Flexiv Elements 用户手册 §9.1.2、§9.1.4.4](<Flexiv Elements 用户手册_V3.9_zh-CN.pdf>)。
+
 常见错误包括参数无效（400）、访问来源校验失败（403）、连接版本变化或设备联锁冲突（409）、请求类型错误（415）、设备通信或反馈异常（502）及直接调用等待超时（504）。队列有等待或执行中的任务时，直接下发返回 409。若响应包含 `outcome: "unknown"`，先核对实际动作和设备状态再继续。
 
 ### 网页下发示例
@@ -166,6 +191,198 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
   - 单目标站点（如 `LM2`）调用 **SEER API 3051 固定路径导航**；多目标直连站点（逗号分隔，如 `LM2, LM3`）调用 **SEER API 3066 指定路径导航**。
   - 起始站点留空时自动使用车辆当前站点，无当前站点时自动使用 `SELF_POSITION`。
   - 下发前自动检查急停状态（若物理/驱动/软急停任一激活则拒绝下发），并支持可选的最大线速度、目标朝向角与行驶方向参数，以及运行中的**暂停导航 / 恢复导航 / 取消导航 / 清除错误**控制。
+
+## 下游调用指南：相机与视觉检测 API（Orbbec，统一在 8082）
+
+用 `--managed-api` 启动时，同一个端口 `8082` 提供：
+
+| 入口 | 说明 |
+| --- | --- |
+| `/docs`、`/openapi.json` | FastAPI 自动文档，**只包含 `/api/v1/*` 与 `/api/preview/state`**。机械臂、AGV、任务队列（`/api/*`）沿用本文上方各节的说明，它们由内部服务转发，不在 `/docs` 中。 |
+| `/api/v1/*` | 面向模型 / 下游服务的相机与视觉任务接口（本节） |
+| `/api/*`、`/tasks` | 机械臂 / AGV / 队列接口与人工工作台（上文） |
+| `/preview` | 人工看画面页面，默认关闭，见「人工预览开关」 |
+
+Orin 部署目录为 `/home/mduser/MDDriver`，访问地址 `http://192.168.12.205:8082`（有线 `http://192.168.1.105:8082`）。启停：`./start_service.sh`、`./stop_service.sh`（日志 `mddriver.log`）。手动启动：
+
+```bash
+python -m mddriver --managed-api --listen 0.0.0.0 --port 8082 \
+  --robot-config robot.local.toml --agv-config agv.local.toml --cameras-config cameras.json
+```
+
+下文示例使用：
+
+```bash
+MD_API=http://192.168.12.205:8082
+```
+
+### 相机与序列号
+
+相机按序列号（SN）登记在 `cameras.json`，更换线或 USB 口后按 SN 自动找回（`/dev/video*` 编号会变）。所有 `{id}` 既可用名称，也可用 SN。
+
+| 名称 | SN | 型号 |
+| --- | --- | --- |
+| `Head` | `CPC2963000LL` | Gemini 336L（当前 USB 2.0，480M） |
+| `left` | `AY3794301SE` | Gemini 2 |
+| `right` | `AY379430132` | Gemini 2 |
+
+### 相机接口
+
+| 方法和路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/cameras` | 相机列表：`name`、`serial`、`online`、`usb_path`、`speed_mbps`，以及各路流（`rgb` / `depth` / `ir`）当前分辨率、帧率、可选模式、`running`、`clients`。 |
+| `POST /api/v1/cameras/rescan` | 重新扫描 USB 设备。 |
+| `POST /api/v1/cameras/{id}/mode` | `{"kind":"rgb","width":1280,"height":720,"fps":15}`。设置并记住分辨率与帧率，不支持的组合返回 400。 |
+| `POST /api/v1/cameras/{id}/alias` | `{"name":"left"}`。修改名称（唯一）。 |
+| `GET /api/v1/cameras/{id}/photo?kind=rgb` | 请求之后新拍的一张干净 JPEG。响应头 `X-Timestamp-Ms`（拍摄毫秒时间戳）、`X-Camera`。`kind` 为 `rgb`、`depth` 或 `ir`。 |
+| `GET /api/v1/cameras/{id}/stream?kind=rgb` | 干净的 MJPEG（`multipart/x-mixed-replace; boundary=frame`），每帧带 `X-Timestamp-Ms`。断开后相机自动释放。 |
+| `POST /api/v1/cameras/{id}/burst` | 带时间戳的 JPEG 帧包 zip。请求体可省略，字段 `kind`（默认 `rgb`）、`duration_sec`（默认 2.5，0.1–10）、`pre_roll_sec`（默认 0，0–3，取触发前已缓存的帧）、`max_frames`（默认 120，1–300）。响应头 `X-Capture-Id`、`X-Frame-Count`。 |
+
+zip 内容：`manifest.json` 和 `frames/<序号>_<毫秒时间戳>.jpg`。`manifest.json` 含 `camera`、`serial`、`kind`、`width`、`height`、`trigger_ts_ms`、`capture_ts_ms`、`start_ts_ms`、`end_ts_ms`、`frame_count`、`frames[]`（`index`、`ts_ms`、`offset_ms`、`file`）、`button_pressed_ts_ms` 等。`burst` 得到的 `X-Capture-Id` 可通过 `GET /api/v1/captures/{capture_id}` 再取。相机空闲约 3 秒后自动释放。
+
+```bash
+curl -fsS "$MD_API/api/v1/cameras"
+curl -fsS -o head.jpg -D - "$MD_API/api/v1/cameras/Head/photo"
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d '{"duration_sec":2.5,"pre_roll_sec":0.5}' -o right.zip "$MD_API/api/v1/cameras/right/burst"
+```
+
+### 人工预览开关
+
+`GET /api/preview/state` 返回 `{"ok":true,"enabled":false,"viewers":0,"cameras_online":3,"cameras_available":true}`。`POST /api/preview/state` 传 `{"enabled":true}` 或 `{"enabled":false}`。默认关闭以节省带宽；关闭时 `/preview/*` 返回 503 并立即断开已打开的预览流，**不影响** `/api/v1/*`。`/tasks` 页面「人工视频预览」可手动开关，`/preview` 支持 SN 命名、RGB / 深度 / 红外切换、分辨率选择和单路最大化。
+
+### 视觉任务（机器人拍照闭环）
+
+适用于机器人 **程序 11（按盘上按钮）** 和 **程序 12（视觉拍照检测）**，均绑定 `LM1`。流程：下游提交任务 → 服务调度机器人（必要时先 IDLE、导航到 `LM1`）→ 机器人到位给出信号 → 服务拍照 → 下游确认收到照片并给出判定 → 服务按判定控制机器人。任务进入与普通队列相同的任务队列（`/api/tasks`、`/tasks` 可见，也可暂停 / 取消）。
+
+| 方法和路径 | 说明 |
+| --- | --- |
+| `POST /api/v1/vision-tasks` | 提交任务，返回 `202`、`task_id`、`status_url`。 |
+| `GET /api/v1/vision-tasks/{task_id}` | 查询任务。`?wait_state=<阶段>&timeout=<秒，最大 60>` 为长轮询：到达该阶段或任务结束即返回。 |
+| `POST /api/v1/vision-tasks/{task_id}/ack` | `{"capture_seq":1,"received":true}`，确认是否收到照片。 |
+| `POST /api/v1/vision-tasks/{task_id}/decision` | `{"capture_seq":1,"action":"pass","reason":"…"}`，给出判定。 |
+| `GET /api/v1/captures/{capture_id}` | 该次抓拍的 zip（同 `burst`）。响应头 `X-Capture-Ts-Ms`、`X-Button-Pressed-Ts-Ms`。 |
+| `GET /api/v1/captures/{capture_id}/manifest` | 抓拍的 `manifest.json`。 |
+| `GET /api/v1/captures/{capture_id}/photo` | 抓拍的代表帧 JPEG（触发后第一帧），带同样的时间戳响应头。 |
+
+`POST /api/v1/vision-tasks` 请求体（未知字段返回 422）：
+
+| 字段 | 类型 / 范围 | 说明 |
+| --- | --- | --- |
+| `confirmed` | `true`（必填） | 确认现场允许执行 |
+| `program_id` | `11` 或 `12`（必填） | 程序 |
+| `int2` | 1–18 | 程序 11 的盘号（必填）；程序 12 不接受 |
+| `int3` | `1` / `2` | 程序 12：`1` 开关机拍照（默认），`2` stage 放入检测拍照 |
+| `force_calibration` | 布尔，默认 `false` | 在已标定的 `LM1` 也强制本次启动写 `BitIn12=True`。**AGV 每移动一次后，下一个程序启动时总会自动标定一次**，与此参数无关 |
+| `request_id` | 1–128 字符 | 幂等重试：相同 `request_id` 和参数返回原任务，参数不同返回 409 |
+| `max_attempts` | 1–10，默认 3 | 程序 11 重按按钮 / 程序 12 开关机重试的最大次数 |
+| `max_reshoots` | 0–10，默认 5 | 同一拍照位未收到照片时的最大原地重拍次数 |
+| `decision_timeout_sec` | 1–600，默认 60 | 等待下游确认与判定的时限；超时任务失败，机器人保持在拍照位 |
+| `trigger_timeout_sec` | 5–600，默认 120 | 等待机器人到位信号的时限 |
+| `duration_sec` / `pre_roll_sec` / `max_frames` | 0.2–10 / 0–3 / 1–300，默认 2.5 / 0.5 / 120 | 每次抓拍的采集时长、触发前缓存时长、最多帧数 |
+| `pulse_seconds` | 0.05–5，默认 0.8 | `BitIn20` / `BitIn21` 写 1 的保持时间，之后一律写回 0 |
+| `power_int2` | `0` / `1`，默认 1 | 开关机重试时程序 2 的参数（1 开机，0 关机） |
+
+任务的 `stage`：`queued` → `starting` → `waiting_capture_trigger` → `capturing` → **`awaiting_receipt`** → **`awaiting_decision`** → （`retrying`）→ `completed` / `failed` / `unknown` / `cancelled`。查询响应常用字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `stage`、`message`、`finished` | 当前阶段、说明、是否已结束 |
+| `capture_seq` | 当前抓拍序号，`/ack`、`/decision` 必须带上，不匹配返回 409 |
+| `awaiting_receipt` / `awaiting_decision` / `photo_received` | 是否在等确认收照 / 等判定 / 当前照片是否已确认 |
+| `allowed_actions` | 当前可用的判定 |
+| `current_capture`、`captures[]` | 抓拍记录，见下表 |
+| `decisions[]` | 已收到的判定 |
+| `verdict` | 结束时的结论：`pass` 或 `stage_error` |
+| `task` | 队列中的任务状态（`state`、`message`） |
+
+抓拍记录 `current_capture`：`capture_id`、`capture_seq`、`attempt`、`camera`、`trigger_bit`、`frame_count`、`received`、`zip_url`、`manifest_url`、`photo_url`，以及用于**判断灯没亮是不是因为拍晚了**的时间戳（毫秒 Unix 时间）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `button_pressed_ts_ms` | 服务看到 `BitOut30` 上升沿（机器人按下按钮）的时间。**没有新的上升沿时为 `null`**，服务不会猜时间 |
+| `trigger_ts_ms` | 看到 `BitOut21/22/23`（到位）并开始采集的时间 |
+| `capture_ts_ms` | 代表帧的真实拍摄时间 |
+| `press_to_trigger_ms` / `press_to_capture_ms` | 按下到触发 / 到真实拍摄的间隔（毫秒） |
+| `start_ts_ms` / `end_ts_ms` | 帧包内第一帧 / 最后一帧时间 |
+
+按钮指示灯只闪 1–2 秒，`press_to_capture_ms` 明显超过该时间时，应视为拍晚而不是没按到。
+
+**收照确认与原地重拍**：拍照后机器人保持在拍照位，任务进入 `awaiting_receipt`。下游调用 `/ack`：`received: true` 进入 `awaiting_decision`；`received: false` 则服务在同一位置原地重拍（`capture_seq` 加 1，保留原 `button_pressed_ts_ms`，最多 `max_reshoots` 次，用完任务失败并保持机器人在拍照位）。也可跳过 `/ack` 直接 `/decision`，视为已收到。
+
+**判定 `action`**（`/decision`，用 `allowed_actions` 查看当前可用项）：
+
+| 场景 | `action` | 服务动作 | 结果 |
+| --- | --- | --- | --- |
+| 开关机（程序 12，`int3=1`）按到了 | `pass` | 写 `BitIn20` 脉冲，机器人正常结束 plan 12 | `completed`，`verdict=pass` |
+| 开关机没按到 | `retry_power`（别名 `retry_action`） | 写 `BitIn20` 结束 plan 12 → 重新力控标定（`BitIn12`）→ 执行程序 2（电源）→ 重跑程序 12。受 `max_attempts` 限制 | 最终 `completed` 或 `failed` |
+| 盘按钮（程序 11）按到了 | `pass` | 写 `BitIn20` 脉冲，机器人正常结束 | `completed`，`verdict=pass` |
+| 盘按钮没按到 | `retry_button`（别名 `retry_action`） | **不结束 plan**，写 `BitIn21` 脉冲让机器人重按；等 `BitOut21/22/23` 撤销后再次触发，并重新记录 `BitOut30` 时间。受 `max_attempts` 限制 | 继续等待下一次抓拍 |
+| stage 放置（程序 12，`int3=2`）有问题 | `stage_error`（别名 `handover`） | 写 `BitIn20` 脉冲，正常结束 plan 12，**队列不暂停**，由下游排布后续任务 | `completed`，`verdict=stage_error` |
+| stage 放置没问题 | `pass` | 写 `BitIn20` 脉冲，正常结束 | `completed`，`verdict=pass` |
+| 任何场景，需要重新拍 | `retry_capture`（别名 `reshoot`） | 同一位置原地重拍（等同 `/ack` 的 `received:false`） | 新的 `capture_seq` |
+| 任何场景，终止 | `fail` / `abort` | **不写 `BitIn20`**，机器人保持在拍照位 | `failed`，队列暂停，需现场处理 |
+
+所有正常结束 plan 的场景都会返回 `BitIn20 = True`。不支持的 `action` 返回 400，`capture_seq` 不匹配或阶段不对返回 409。
+
+**示例 1：程序 11（2 号盘按按钮）**
+
+```bash
+J='Content-Type: application/json'
+TASK=$(curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks" \
+  -d '{"confirmed":true,"program_id":11,"int2":2}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["task_id"])')
+
+# 等待拍照完成
+curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=awaiting_receipt&timeout=60"
+# 取到 current_capture.photo_url / zip_url 后确认收到
+curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks/$TASK/ack" -d '{"capture_seq":1,"received":true}'
+# 模型判断灯没亮（按钮没按到）→ 让机器人重按；按到了则 action 用 pass
+curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks/$TASK/decision" \
+  -d '{"capture_seq":1,"action":"retry_button","reason":"LED off"}'
+# 重按后会产生 capture_seq=2，再次 wait_state=awaiting_receipt，之后 pass
+curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks/$TASK/decision" -d '{"capture_seq":2,"action":"pass"}'
+curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
+```
+
+**示例 2：程序 12 stage 检测发现放置有问题**
+
+```bash
+TASK=$(curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks" \
+  -d '{"confirmed":true,"program_id":12,"int3":2}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["task_id"])')
+curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=awaiting_receipt&timeout=60"
+curl -fsS -X POST -H "$J" "$MD_API/api/v1/vision-tasks/$TASK/decision" \
+  -d '{"capture_seq":1,"action":"stage_error","reason":"plate not seated"}'
+# 任务完成且队列不暂停：verdict=stage_error，随后由下游提交后续任务
+curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
+```
+
+提示：长轮询每次最多等 60 秒，到期返回当前状态，客户端应循环；`finished: true` 时结束。
+
+### 机器人 Modbus TCP 握手信号
+
+视觉信号不占用 `HR 4` 启动控制字：`BitIn20/21` 用 FC05 单线圈（`64 + 位号`）写入，`BitOut` 在已有的 HR 202–219 FC03 批量读取中。
+
+| 信号 | 方向 | 地址 | 含义 |
+| --- | --- | --- | --- |
+| `BitOut30` | 机器人 → 服务 | HR 203 bit 14 | 已按下按钮；上升沿记录 `button_pressed_ts_ms` |
+| `BitOut21` / `BitOut22` / `BitOut23` | 机器人 → 服务 | HR 203 bit 5 / 6 / 7 | left / Head / right 相机到位，可拍照 |
+| `BitIn12` | 服务 → 机器人 | 线圈 76 | 启动程序时写入：`True` 表示需要力控标定（AGV 移动后一次、`force_calibration`、开关机重试） |
+| `BitIn20` | 服务 → 机器人 | 线圈 84 | 拍照流程正常结束，机器人可离开拍照位继续 plan；不写则保持在拍照位 |
+| `BitIn21` | 服务 → 机器人 | 线圈 85 | 仅程序 11：重新按按钮 |
+
+`BitIn20` / `BitIn21` 写 1 保持 `pulse_seconds`（默认 0.8 秒）后**一律写回 0**；任务开始、结束、失败、被停止时也会复位为 0。程序 12 的 `int3` 通过 `IntIn3`（HR 26–27）下发。
+
+### 错误码
+
+| 状态码 | 含义 |
+| --- | --- |
+| 400 | 参数不合法，或该程序不接受此 `action` |
+| 404 | 相机、任务或抓拍不存在（任务 / 抓拍仅保留最近一部分） |
+| 409 | 阶段不对、`capture_seq` 不匹配、队列冲突、`request_id` 被其他任务使用 |
+| 422 | 请求体字段缺失、类型错误或包含未知字段 |
+| 503 | 相机离线 / 打开失败、未配置相机服务，或人工预览已关闭 |
+
+照片归档与 RTSP/H.264 暂未实现。
 
 ## 保持寄存器地址
 

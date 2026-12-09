@@ -1,11 +1,14 @@
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from threading import Lock
 from time import monotonic, sleep
 
 from .config import (
     CONTROL_ADDRESS,
+    INPUT_BIT_COIL_BASE,
+    INPUT_BIT_COUNT,
+    INPUT_INT_BASE,
     OUTPUT_INT_BASE,
     STATUS_ADDRESS,
     STATUS_REGISTER_COUNT,
@@ -28,9 +31,17 @@ class RobotStatus:
     plan_id: int | None
     registers: dict[int, int]
 
+    def bit_out(self, bit: int) -> bool:
+        """Read BitOut<bit> from the status words (HR 202 + bit // 16)."""
+        return bool(self.registers[STATUS_ADDRESS + bit // 16] & (1 << (bit % 16)))
+
 
 class StartRejected(Exception):
     """The current feedback does not support proceeding with startup."""
+
+
+class RobotControlUnknown(Exception):
+    """A robot control request may have reached the controller."""
 
 
 def _int32_words(value: int) -> tuple[int, int]:
@@ -66,6 +77,7 @@ class RobotController:
         self._lock = Lock()
         self._session: ModbusClient | None = None
         self.blocked_reason: str | None = None
+        self.stop_count = 0
 
     @property
     def session_open(self) -> bool:
@@ -117,15 +129,17 @@ class RobotController:
             ):
                 raise StartRejected("会话的 TCP 目标已变化")
             client = self._session
-            reused = client is not None and client.connected
-            previous_unit_id = client.unit_id if reused else selected.unit_id
-            if not reused:
+            if client is not None and client.connected:
+                reused = True
+                previous_unit_id = client.unit_id
+                client.unit_id = selected.unit_id
+            else:
+                reused = False
+                previous_unit_id = selected.unit_id
                 client = self._client()
                 client.unit_id = selected.unit_id
                 self._session = client
                 client.__enter__()
-            else:
-                client.unit_id = selected.unit_id
 
             try:
                 status = self._read(client, selected, include_plan_id=include_plan_id)
@@ -180,7 +194,7 @@ class RobotController:
                 self._session.close()
 
     @contextmanager
-    def _using_client(self) -> Iterator[ModbusClient]:
+    def _using_client(self) -> Generator[ModbusClient, None, None]:
         session = self._session
         if session is None:
             with self._client() as client:
@@ -206,6 +220,100 @@ class RobotController:
         finally:
             self._lock.release()
 
+    def control(
+        self, action: str, speed: int | None = None, *, resume_program: int | None = None
+    ) -> tuple[str, RobotStatus]:
+        if not self._lock.acquire(blocking=False):
+            raise StartRejected("已有机器人操作进行中")
+        try:
+            with self._using_client() as client:
+                status = self._read(client)
+                if not status.safety_ok or not status.remote:
+                    raise StartRejected("机械臂急停或远程模式反馈不允许操作")
+                ready: Callable[[RobotStatus], bool]
+                if action == "clear_errors":
+                    if status.running or status.paused:
+                        raise StartRejected("清除错误前须确认程序已停止")
+                    bit = self.config.inputs.clear_error
+
+                    def ready(state: RobotStatus) -> bool:
+                        return not state.fault
+                elif action == "stop":
+                    bit = self.config.inputs.stop
+                    if not (status.running or status.paused):
+                        raise StartRejected("当前没有正在运行或暂停的程序")
+
+                    def ready(state: RobotStatus) -> bool:
+                        return not (state.running or state.paused)
+                else:
+                    if status.fault or self.blocked_reason is not None:
+                        raise StartRejected(self.blocked_reason or "请先处理机械臂故障")
+                    if action == "set_speed":
+                        assert speed is not None
+                        try:
+                            client.write_holding(INPUT_INT_BASE + 2, _int32_words(speed))
+                        except ModbusError as exc:
+                            raise self._control_unknown("速度写入", exc) from exc
+                        return "acknowledged", status
+                    if action == "resume":
+                        if not status.paused or not status.motor:
+                            raise StartRejected("继续程序需要已暂停且电机已使能")
+                        if resume_program is None or status.plan_id not in (0, resume_program):
+                            raise StartRejected("无法确认当前暂停的程序与原程序一致")
+                        bit = self.config.inputs.start
+
+                        def ready(state: RobotStatus) -> bool:
+                            return (
+                                state.running
+                                and not state.paused
+                                and state.motor
+                                and not state.fault
+                                and state.plan_id == resume_program
+                            )
+                    else:
+                        bit = self.config.inputs.pause
+                        if status.paused:
+                            return "confirmed", status
+                        if not status.running:
+                            raise StartRejected("当前没有正在运行的程序")
+
+                        def ready(state: RobotStatus) -> bool:
+                            return state.paused
+
+                if bit is None:
+                    raise StartRejected("请先配置此操作在 Elements 中实际绑定的 BitIn 位号")
+                address = INPUT_BIT_COIL_BASE + bit
+                try:
+                    client.write_single_coil(address, False)
+                    try:
+                        client.write_single_coil(address, True)
+                        deadline = monotonic() + self.config.step_timeout
+                        while True:
+                            status = self._read(client)
+                            if not status.safety_ok or not status.remote:
+                                raise StartRejected("等待操作反馈时远程或急停状态变化")
+                            if ready(status):
+                                break
+                            if monotonic() >= deadline:
+                                raise TimeoutError("等待机器人操作反馈超时")
+                            sleep(self.config.poll_interval)
+                    finally:
+                        if client.connected:
+                            client.write_single_coil(address, False)
+                except (ModbusError, StartRejected, TimeoutError) as exc:
+                    if isinstance(exc, ModbusError) and not isinstance(exc, ModbusResponseError):
+                        client.close()
+                    raise self._control_unknown("机器人操作", exc) from exc
+                if action == "stop":
+                    self.stop_count += 1
+                return "confirmed", status
+        finally:
+            self._lock.release()
+
+    def _control_unknown(self, operation: str, error: Exception) -> RobotControlUnknown:
+        self.blocked_reason = "控制结果未确认。请现场核对机器人及控制输入后恢复控制。"
+        return RobotControlUnknown(f"{operation}结果未确认。{error}")
+
     def _validate_start_routes(
         self, config: RobotConfig, route_items: tuple[WriteItem, ...]
     ) -> str | None:
@@ -219,12 +327,15 @@ class RobotController:
             if item.value_type in ("int", "float"):
                 span = {item.address, item.address + 1}
                 if span & reserved_regs:
-                    target = (
-                        f"{item.value_type} {item.io_index}（{item.io_name}，HR {item.address}–{item.address + 1}）"
-                        if item.io_name is not None
-                        else f"{item.value_type} 地址 HR {item.address}–{item.address + 1}"
+                    if item.io_name is not None:
+                        return (
+                            f"路由 {item.value_type} {item.io_index}（{item.io_name}，"
+                            f"HR {item.address}–{item.address + 1}）与工程 ID 或握手控制字冲突"
+                        )
+                    return (
+                        f"路由 {item.value_type} 地址 HR {item.address}–{item.address + 1} "
+                        "与工程 ID 或握手控制字冲突"
                     )
-                    return f"路由 {target} 与工程 ID 或握手控制字冲突"
             else:
                 bit_index = item.bit_input_index
                 if bit_index is not None and bit_index in reserved_bits:
@@ -233,6 +344,20 @@ class RobotController:
                         "与启动握手控制位冲突"
                     )
         return None
+
+    def write_bit_input(self, bit: int, value: bool) -> None:
+        """Write one BitIn coil (FC05, coil 64 + bit) outside the startup control words."""
+        if type(bit) is not int or not 0 <= bit < INPUT_BIT_COUNT:
+            raise ValueError(f"BitIn 编号必须是 0–{INPUT_BIT_COUNT - 1}")
+        if CONTROL_ADDRESS + bit // 16 in self.config.control_addresses:
+            raise StartRejected(f"BitIn{bit} 属于启动握手控制字，不允许单独写入")
+        if not self._lock.acquire(blocking=False):
+            raise StartRejected("已有机器人操作进行中")
+        try:
+            with self._using_client() as client:
+                client.write_single_coil(INPUT_BIT_COIL_BASE + bit, bool(value))
+        finally:
+            self._lock.release()
 
     def write_value(self, item: WriteItem) -> dict:
         if not self._lock.acquire(blocking=False):
@@ -253,24 +378,23 @@ class RobotController:
                     client.write_holding(item.address, encoded)
                 elapsed_ms = round((monotonic() - started_at) * 1000)
                 status_dict: dict | None = None
-                try:
+                with suppress(ModbusError):
                     status_dict = asdict(self._read(client))
-                except ModbusError:
-                    pass
             addr_text = (
                 f"线圈 {item.address}"
                 if item.value_type == "bool"
                 else f"HR {item.address}–{item.address + 1}"
             )
-            target_text = (
-                f"{item.value_type} {item.io_index}（{item.io_name} · {addr_text}）"
-                if item.io_name is not None
-                else addr_text
-            )
             value_text = (
                 ("True (1)" if item.value else "False (0)")
                 if item.value_type == "bool"
                 else str(item.value)
+            )
+            message = (
+                f"已通过 {function} 向 {item.value_type} {item.io_index}"
+                f"（{item.io_name} · {addr_text}）写入 {value_text}。"
+                if item.io_name is not None
+                else f"已通过 {function} 向 {addr_text} 写入 {value_text}。"
             )
             return {
                 "ok": True,
@@ -286,7 +410,7 @@ class RobotController:
                     "acknowledged": True,
                     "elapsed_ms": elapsed_ms,
                 },
-                "message": f"已通过 {function} 向 {target_text} 写入 {value_text}。",
+                "message": message,
                 "status": status_dict,
             }
         finally:
@@ -329,6 +453,7 @@ class RobotController:
         if conflict is not None:
             return _rejected(conflict)
         clear_error = inputs.clear_error
+        assert clear_error is not None
         steps = [
             {"label": label, "state": "pending"}
             for label in (
@@ -341,9 +466,9 @@ class RobotController:
             )
         ]
         step = 0
-        status = None
+        status: RobotStatus | None = None
         control_words: dict[int, int] = {}
-        register_writes = []
+        register_writes: list[dict] = []
         started_at = monotonic()
         start_attempted = False
 

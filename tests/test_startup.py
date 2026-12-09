@@ -136,6 +136,7 @@ class StartupTests(unittest.TestCase):
             def stale_id(address, count):
                 words = read(address, count)
                 if address == 202 and count == 18:
+                    assert isinstance(words, list)
                     words[-2:] = [0, 0]
                 return words
 

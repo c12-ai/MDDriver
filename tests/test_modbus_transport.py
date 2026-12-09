@@ -207,6 +207,7 @@ class ModbusTransportTests(unittest.TestCase):
 
             with patch.object(client._client, "connect", side_effect=record_connect), client:
                 self.assertIsNotNone(connected_at)
+                assert connected_at is not None
                 self.assertGreaterEqual(monotonic() - connected_at, 3.0)
                 with self.assertRaises(ModbusError):
                     client.read_holding(160, 1)

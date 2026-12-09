@@ -14,6 +14,9 @@ allow_move = 2
 validate = 3
 motor_on = 4
 clear_error = 6
+# 按 Elements 的远程模式绑定核对后再启用。
+# pause = 5
+# stop = 1
 
 [outputs]
 safety_ok = 0

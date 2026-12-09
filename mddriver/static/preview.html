@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>相机画面 · MDDriver</title>
+  <link rel="stylesheet" href="/preview.css">
+  <script src="/preview.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>相机画面</h1>
+      <div class="sub" id="summary">正在读取设备列表…</div>
+    </div>
+    <div class="toolbar">
+      <label class="toggle-pill"><input type="checkbox" id="g-rgb" checked> RGB 彩色</label>
+      <label class="toggle-pill"><input type="checkbox" id="g-depth"> Depth 深度</label>
+      <label class="toggle-pill"><input type="checkbox" id="g-ir"> IR 红外</label>
+      <button class="btn" id="rescan-btn" type="button">重新扫描</button>
+      <a class="btn" href="/tasks">返回手动任务</a>
+    </div>
+  </header>
+  <p id="banner" class="banner" role="status" hidden>人工视频预览已关闭，不占用带宽。请在「手动任务」页的「人工视频预览」卡片中开启。</p>
+  <main id="grid"></main>
+  <div id="backdrop"></div>
+</body>
+</html>

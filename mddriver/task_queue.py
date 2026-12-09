@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import logging
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from threading import Condition, Event, Thread
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .agv import AgvError, AgvRejected, parse_target_stations, validate_navigation_options
-from .execution import WorkflowExecution
+from .config import VISION_DEFAULT_PULSE_SECONDS
 from .modbus import ModbusError
-from .programs import HOME_STATION, validate_program
+from .programs import HOME_STATION, VISION_PROGRAMS, validate_int3, validate_program
 from .robot import StartRejected
-from .workflow import WorkflowUnknown
+from .vision import VisionExecution
+from .workflow import ProgramStopped, WorkflowUnknown
 
 if TYPE_CHECKING:
     from .web import WebServer
@@ -39,29 +41,100 @@ def _equipment(server: WebServer) -> tuple:
         raise WaitForDevices("请先配置机械臂和 AGV")
     arm, vehicle = robot.config, agv.config
     return (
-        arm.host, arm.port, arm.unit_id, arm.inputs, arm.outputs,
-        vehicle.host, vehicle.status_port, vehicle.control_port, vehicle.navigation_port,
-        vehicle.config_port, vehicle.operation_port,
+        arm.host,
+        arm.port,
+        arm.unit_id,
+        arm.inputs,
+        arm.outputs,
+        vehicle.host,
+        vehicle.status_port,
+        vehicle.control_port,
+        vehicle.navigation_port,
+        vehicle.config_port,
+        vehicle.operation_port,
     )
+
+
+def _bounded(body: dict, name: str, default: float, low: float, high: float, *, integer: bool = False) -> float:
+    value = body.get(name, default)
+    kind = int if integer else (int, float)
+    if type(value) is bool or not isinstance(value, kind) or not low <= value <= high:
+        raise ValueError(f"{name} 必须是 {low:g}–{high:g} 的{'整数' if integer else '数字'}")
+    return value
+
+
+VISION_FIELDS = {
+    "program_id",
+    "int2",
+    "int3",
+    "max_attempts",
+    "force_calibration",
+    "max_reshoots",
+    "decision_timeout_sec",
+    "trigger_timeout_sec",
+    "duration_sec",
+    "pre_roll_sec",
+    "max_frames",
+    "pulse_seconds",
+    "power_int2",
+}
+
+
+def _parse_bool(body: dict, name: str) -> bool:
+    value = body.get(name)
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise ValueError(f"{name} 必须是布尔值")
+    return value
+
+
+def _parse_vision(body: dict) -> dict:
+    program_id = body.get("program_id")
+    if program_id not in VISION_PROGRAMS or type(program_id) is not int:
+        raise ValueError("视觉任务的 program_id 必须是 11 或 12")
+    program, int2 = validate_program(program_id, body.get("int2"))
+    if program_id == 12 and body.get("int2") is not None:
+        raise ValueError("程序 12 不接受 int2")
+    _, power = validate_program(2, body.get("power_int2"))
+    return {
+        "program_id": program_id,
+        "int2": int2,
+        "int3": validate_int3(program, body.get("int3")),
+        "power_int2": power,
+        "force_calibration": _parse_bool(body, "force_calibration"),
+        "max_attempts": _bounded(body, "max_attempts", 3, 1, 10, integer=True),
+        "max_reshoots": _bounded(body, "max_reshoots", 5, 0, 10, integer=True),
+        "decision_timeout_sec": _bounded(body, "decision_timeout_sec", 60, 1, 600),
+        "trigger_timeout_sec": _bounded(body, "trigger_timeout_sec", 120, 5, 600),
+        "duration_sec": _bounded(body, "duration_sec", 2.5, 0.2, 10),
+        "pre_roll_sec": _bounded(body, "pre_roll_sec", 0.5, 0, 3),
+        "max_frames": _bounded(body, "max_frames", 120, 1, 300, integer=True),
+        "pulse_seconds": _bounded(body, "pulse_seconds", VISION_DEFAULT_PULSE_SECONDS, 0.05, 5),
+    }
 
 
 def _parse_task(body: dict) -> tuple[str, dict, str | None]:
     if body.get("confirmed") is not True:
         raise ValueError("请求必须包含 confirmed: true")
     request_id = body.get("request_id")
-    if request_id is not None and (
-        not isinstance(request_id, str) or not 1 <= len(request_id) <= 128
-    ):
+    if request_id is not None and (not isinstance(request_id, str) or not 1 <= len(request_id) <= 128):
         raise ValueError("request_id 必须是 1–128 字符的字符串")
 
     kind = body.get("kind")
     common = {"kind", "confirmed", "request_id"}
     if kind == "program":
-        if body.keys() - common - {"program_id", "int2"}:
-            raise ValueError("程序任务仅接受 program_id 和 int2")
+        if body.keys() - common - {"program_id", "int2", "int3", "force_calibration"}:
+            raise ValueError("程序任务仅接受 program_id、int2、int3 和 force_calibration")
         program_id, int2 = body.get("program_id"), body.get("int2")
-        _, int2 = validate_program(program_id, int2)
-        return kind, {"program_id": program_id, "int2": int2}, request_id
+        program, int2 = validate_program(program_id, int2)
+        int3 = validate_int3(program, body.get("int3"))
+        calibrate = _parse_bool(body, "force_calibration")
+        return kind, {"program_id": program_id, "int2": int2, "int3": int3, "force_calibration": calibrate}, request_id
+    if kind == "vision":
+        if body.keys() - common - VISION_FIELDS:
+            raise ValueError("视觉任务包含未知参数")
+        return kind, _parse_vision(body), request_id
     if kind == "home":
         if body.keys() - common:
             raise ValueError("回 Home 任务的站点由服务指定")
@@ -76,7 +149,7 @@ def _parse_task(body: dict) -> tuple[str, dict, str | None]:
             params["source_id"] = parse_target_stations([params["source_id"]])[0]
         validate_navigation_options(params.get("max_speed"), params.get("angle"), params.get("method"))
         return kind, params, request_id
-    raise ValueError("kind 必须是 program、home 或 navigate")
+    raise ValueError("kind 必须是 program、home、navigate 或 vision")
 
 
 @dataclass(frozen=True)
@@ -91,16 +164,22 @@ class QueuedTask:
 
     def view(self) -> dict:
         return {
-            "id": self.id, "kind": self.kind, "parameters": self.parameters,
-            "state": self.state, "message": self.message,
+            "id": self.id,
+            "kind": self.kind,
+            "parameters": self.parameters,
+            "state": self.state,
+            "message": self.message,
         }
 
 
-class QueueExecution(WorkflowExecution):
-    def __init__(self, server: WebServer, progress, stop: Event):
+class QueueExecution(VisionExecution):
+    def __init__(self, server: WebServer, progress: Callable[[str], None], stop: Event):
         self.server = server
-        self._task_progress = progress
+        self._progress_callback = progress
         self._stop = stop
+
+    def _task_progress(self, message: str) -> None:
+        self._progress_callback(message)
 
     def _check_execution_open(self) -> None:
         if self._stop.is_set():
@@ -119,11 +198,18 @@ class QueueExecution(WorkflowExecution):
                 raise WaitForDevices("请连接机械臂和 AGV，再恢复调度")
             if robot.blocked_reason:
                 raise WaitForDevices(robot.blocked_reason)
+            assert robot.controller is not None
+            self._robot_stop_count = robot.controller.stop_count
             self._wait_for_previous_task()
             params = task.parameters
+            if task.kind == "vision":
+                return self._execute_vision(task)
             if task.kind == "program":
                 program_id = params["program_id"]
-                result = self._execute_program(program_id, params["int2"])
+                result = self._execute_program(
+                    program_id, params["int2"], params.get("int3"),
+                    force_calibration=bool(params.get("force_calibration", False)),
+                )
                 if result["outcome"] == "unknown":
                     raise WorkflowUnknown(result["message"])
                 if result["outcome"] != "started":
@@ -162,7 +248,8 @@ class TaskQueue:
     def view(self) -> dict:
         with self._condition:
             return {
-                "paused": self._paused, "pause_reason": self._pause_reason,
+                "paused": self._paused,
+                "pause_reason": self._pause_reason,
                 "active": self._active.view() if self._active is not None else None,
                 "pending": [task.view() for task in self._pending],
                 "history": [task.view() for task in reversed(self._history)],
@@ -172,11 +259,7 @@ class TaskQueue:
         with self._condition:
             for task in (self._active, *self._pending, *self._history):
                 if task is not None and task.id == task_id:
-                    return {
-                        "task": task.view(),
-                        "paused": self._paused,
-                        "pause_reason": self._pause_reason,
-                    }
+                    return {"task": task.view(), "paused": self._paused, "pause_reason": self._pause_reason}
         return None
 
     def submit(self, body: dict) -> QueuedTask:
@@ -197,8 +280,12 @@ class TaskQueue:
                 equipment = _equipment(self._server)
             except WaitForDevices as exc:
                 raise QueueConflict(str(exc)) from exc
+            if kind == "vision" and (self._server.camera_hub is None or self._server.vision is None):
+                raise QueueConflict("未配置相机服务，无法提交视觉任务")
             task = QueuedTask(uuid4().hex, kind, parameters, equipment, request_id)
             self._pending.append(task)
+            if kind == "vision":
+                self._server.vision.register(task.id, parameters)
             self._condition.notify()
             return task
 
@@ -223,6 +310,7 @@ class TaskQueue:
                 if task.id == task_id:
                     self._pending.pop(index)
                     self._history.append(replace(task, state="cancelled", message="已取消等待任务"))
+                    self._finish_vision(task, "cancelled", "已取消等待任务")
                     return
             raise QueueConflict("只可取消正在等待的任务")
 
@@ -245,14 +333,19 @@ class TaskQueue:
             if expected_order != [task.id for task in self._pending]:
                 raise QueueConflict("等待队列已变化，请刷新后重新确认")
             count = len(self._pending)
+            for task in self._pending:
+                self._finish_vision(task, "cancelled", "恢复控制时取消等待任务")
             self._history.extend(
-                replace(task, state="cancelled", message="恢复控制时取消等待任务")
-                for task in self._pending
+                replace(task, state="cancelled", message="恢复控制时取消等待任务") for task in self._pending
             )
             self._pending.clear()
             self._paused = False
             self._pause_reason = None
             return count
+
+    def _finish_vision(self, task: QueuedTask, state: str, message: str) -> None:
+        if task.kind == "vision" and self._server.vision is not None:
+            self._server.vision.finish(task.id, state, message)
 
     def close(self) -> None:
         self._stop.set()
@@ -280,6 +373,8 @@ class TaskQueue:
                 state, message = "queued", str(exc)
             except (WorkflowUnknown, TimeoutError, ModbusError, AgvError) as exc:
                 state, message = "unknown", str(exc)
+            except ProgramStopped as exc:
+                state, message = "cancelled", str(exc)
             except (StartRejected, AgvRejected, ValueError) as exc:
                 state, message = "failed", str(exc)
             except Exception:
@@ -287,6 +382,7 @@ class TaskQueue:
                 state, message = "unknown", "任务异常中止，执行结果待确认"
             with self._condition:
                 result = replace(task, state=state, message=message)
+                self._finish_vision(task, state, message)
                 if state == "queued":
                     self._pending.insert(0, result)
                 else:

@@ -6,9 +6,9 @@ from time import monotonic, sleep
 from typing import TYPE_CHECKING
 
 from .agv import AgvDispatchUnknown, AgvRejected, AgvStatus
-from .programs import PROGRAMS, validate_program
+from .programs import PROGRAMS, validate_int3, validate_program
 from .robot import RobotController, RobotStatus, StartRejected
-from .workflow import ACTIVE_NAVIGATION, IDLE_PROGRAM, Navigation, WorkflowUnknown
+from .workflow import ACTIVE_NAVIGATION, IDLE_PROGRAM, Navigation, ProgramStopped, WorkflowUnknown
 
 if TYPE_CHECKING:
     from .web import Connection, WebServer
@@ -16,14 +16,22 @@ if TYPE_CHECKING:
 
 class WorkflowExecution:
     server: WebServer
+    _robot_stop_count: int | None = None
 
     def _check_execution_open(self) -> None:
         pass
 
-    def _execute_program(self, program_id: int, int2: int | None) -> dict:
+    def _task_progress(self, message: str) -> None:
+        pass
+
+    def _execute_program(
+        self, program_id: object, int2: object, int3: object = None, *, force_calibration: bool = False
+    ) -> dict:
         workflow = self.server.workflow
         assert workflow is not None
-        program, int2 = validate_program(program_id, int2)
+        program, validated_int2 = validate_program(program_id, int2)
+        validated_int3 = validate_int3(program, int3)
+        assert type(program_id) is int
         self._require_start_connection(self.server.connection)
         vehicle = self._workflow_agv_status()
         robot = self._workflow_robot_status()
@@ -34,13 +42,13 @@ class WorkflowExecution:
             navigation, trip = self._move_managed((program.station,), {}, vehicle, robot)
             self._wait_for_arrival(trip)
         self._task_progress(f"正在下发程序 {program_id}")
-        result = self._run_program(program_id, int2)
+        result = self._run_program(program_id, validated_int2, validated_int3, force_calibration=force_calibration)
         if navigation is not None:
             result["navigation"] = navigation
         return result
 
     def _execute_navigation(
-        self, targets: tuple[str, ...], payload: dict, *, allow_same_station: bool = False,
+        self, targets: tuple[str, ...], payload: dict, *, allow_same_station: bool = False
     ) -> tuple[dict, Navigation | None]:
         vehicle = self._workflow_agv_status()
         robot = self._workflow_robot_status()
@@ -63,14 +71,14 @@ class WorkflowExecution:
             robot = self._workflow_robot_status()
             vehicle = self._workflow_agv_status()
             workflow.observe_vehicle(vehicle)
-            if (
-                not robot.safety_ok or not robot.remote or robot.fault
-                or vehicle.emergency["active"]
-            ):
+            if not robot.safety_ok or not robot.remote or robot.fault or vehicle.emergency["active"]:
                 raise StartRejected("设备当前安全或远程状态不允许执行队列")
             moving = (
-                robot.running or robot.paused or workflow.navigation is not None
-                or not vehicle.speed["is_stop"] or vehicle.navigation["task_status"] in ACTIVE_NAVIGATION
+                robot.running
+                or robot.paused
+                or workflow.navigation is not None
+                or not vehicle.speed["is_stop"]
+                or vehicle.navigation["task_status"] in ACTIVE_NAVIGATION
             )
             if not moving:
                 workflow.require_robot_stopped(robot)
@@ -85,18 +93,8 @@ class WorkflowExecution:
         workflow = self.server.workflow
         assert workflow is not None
         self._task_progress(f"程序 {program_id} 已启动，等待完成反馈")
-        deadline = monotonic() + 300
         try:
-            while True:
-                self._check_execution_open()
-                robot = self._workflow_robot_status()
-                if not robot.safety_ok or not robot.remote or robot.paused or robot.fault:
-                    raise WorkflowUnknown(f"程序 {program_id} 运行中出现急停、故障、暂停或远程模式变化")
-                if not robot.running:
-                    return
-                if monotonic() >= deadline:
-                    raise TimeoutError(f"等待程序 {program_id} 完成反馈超时")
-                sleep(0.2)
+            self._wait_until_program_stops(f"程序 {program_id}", 300)
         except Exception:
             workflow.invalidate_completion()
             raise
@@ -108,7 +106,9 @@ class WorkflowExecution:
             raise StartRejected(connection.blocked_reason)
         return connection.controller
 
-    def _run_program(self, program_id: int, int2: int | None) -> dict:
+    def _run_program(
+        self, program_id: int, int2: int | None, int3: int | None = None, *, force_calibration: bool = False
+    ) -> dict:
         workflow = self.server.workflow
         assert workflow is not None
         self._check_execution_open()
@@ -116,33 +116,55 @@ class WorkflowExecution:
         controller = self._require_start_connection(connection)
         vehicle = self._workflow_agv_status()
         with self.server.operation:
+            self._check_robot_stop(controller)
+            self._robot_stop_count = controller.stop_count
             robot = controller.read_status()
             workflow.require_robot_stopped(robot)
-            routes = workflow.prepare_program(PROGRAMS[program_id], int2, robot, vehicle, connection.id)
+            if force_calibration:
+                workflow.force_calibration()
+            routes = workflow.prepare_program(PROGRAMS[program_id], int2, robot, vehicle, connection.id, int3)
             connection.feedback.save(None)
             result = controller.start(routes=routes, plan_id=program_id)
-        workflow.record_start(program_id, result["outcome"], self._workflow_connection())
-        result.update(program_id=program_id, int2=int2, bool12=routes[-1].value)
+            workflow.record_start(program_id, result["outcome"], self._workflow_connection())
+        result.update(program_id=program_id, int2=int2, int3=int3, bool12=routes[-1].value)
         return result
 
     def _workflow_connection(self) -> tuple[int, int]:
         return self.server.connection.id, self.server.agv_connection.id
 
     def _wait_for_idle(self) -> RobotStatus:
-        deadline = monotonic() + 120
+        return self._wait_until_program_stops("IDLE", 120)
+
+    def _wait_until_program_stops(self, label: str, timeout: float) -> RobotStatus:
+        previous_sample = monotonic()
+        deadline = previous_sample + timeout
+        paused = False
         while True:
             self._check_execution_open()
-            robot = self._workflow_robot_status()
-            if not robot.safety_ok or not robot.remote or robot.paused or robot.fault:
-                raise StartRejected("IDLE 执行中出现急停、故障、暂停或远程模式变化")
-            if not robot.running:
+            try:
+                robot = self._workflow_robot_status()
+            except ProgramStopped:
+                raise
+            except StartRejected as exc:
+                raise WorkflowUnknown(str(exc)) from exc
+            if not robot.safety_ok or not robot.remote or robot.fault:
+                raise WorkflowUnknown(f"{label} 执行中出现急停、故障或远程模式变化")
+            if robot.paused != paused:
+                paused = robot.paused
+                message = "已暂停，等待继续或停止" if paused else "已继续，等待完成反馈"
+                self._task_progress(f"{label} {message}")
+            if not robot.running and not paused:
                 return robot
-            if monotonic() >= deadline:
+            sampled = monotonic()
+            if paused:
+                deadline += sampled - previous_sample
+            elif sampled >= deadline:
+                suffix = "，未下发 AGV 导航" if label == "IDLE" else ""
                 raise TimeoutError(
-                    "等待 IDLE 完成超时，未下发 AGV 导航。"
-                    f"最后反馈 plan_id={robot.plan_id}，running={int(robot.running)}，"
-                    f"request={int(robot.request)}，motor={int(robot.motor)}"
+                    f"等待 {label} 完成反馈超时{suffix}。"
+                    f"最后反馈 plan_id={robot.plan_id}，running={int(robot.running)}，request={int(robot.request)}，motor={int(robot.motor)}"
                 )
+            previous_sample = sampled
             sleep(0.2)
 
     def _wait_for_arrival(self, trip: Navigation, *, program_follows: bool = True) -> None:
@@ -197,7 +219,7 @@ class WorkflowExecution:
                 raise StartRejected(idle["message"])
             self._task_progress("等待机械臂 IDLE 完成")
             try:
-                robot = self._wait_for_idle()
+                self._wait_for_idle()
             except Exception:
                 workflow.invalidate_completion()
                 raise
@@ -206,12 +228,16 @@ class WorkflowExecution:
         self._check_execution_open()
         with self.server.agv_operation:
             fresh = agv.read_status()
+            robot = self._workflow_robot_status()
             if workflow.prepare_navigation(robot, fresh, connection) != source:
                 raise AgvRejected("准备导航期间 AGV 站点发生变化")
             try:
                 result = agv.navigate(
-                    targets, source_id=source, max_speed=payload.get("max_speed"),
-                    angle=payload.get("angle"), method=payload.get("method"),
+                    targets,
+                    source_id=source,
+                    max_speed=payload.get("max_speed"),
+                    angle=payload.get("angle"),
+                    method=payload.get("method"),
                 )
             except AgvDispatchUnknown:
                 workflow.record_navigation(source, targets[-1], connection, None)
@@ -231,7 +257,12 @@ class WorkflowExecution:
         controller = connection.controller
         if controller is None or not connection.session_connected:
             raise StartRejected("流程操作前请先连接机械臂")
-        if controller.blocked_reason is not None:
-            raise StartRejected(controller.blocked_reason)
         with self.server.operation:
+            self._check_robot_stop(controller)
+            if controller.blocked_reason is not None:
+                raise StartRejected(controller.blocked_reason)
             return controller.read_status()
+
+    def _check_robot_stop(self, controller: RobotController) -> None:
+        if self._robot_stop_count is not None and controller.stop_count != self._robot_stop_count:
+            raise ProgramStopped("机械臂程序已停止，任务已取消")

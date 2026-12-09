@@ -2,7 +2,19 @@ const byId = (id) => document.getElementById(id);
 const program = byId('program-id');
 const plate = byId('plate-id');
 const power = byId('power-action');
+const int3 = byId('program-int3');
+const forceCalibration = byId('program-force-calibration');
+const VISION_PROGRAMS = [11, 12];
 const programConfirm = byId('program-confirm');
+const robotSpeed = byId('robot-speed');
+const robotControlPath = '/api/robot/control';
+const robotControlButtons = {
+  pause: byId('robot-pause'),
+  resume: byId('robot-resume'),
+  stop: byId('robot-stop'),
+  clear_errors: byId('robot-clear-errors'),
+  set_speed: byId('robot-set-speed'),
+};
 const devices = {
   robot: { path: '/api', config: null, sample: null, fresh: false, error: '' },
   agv: { path: '/api/agv', config: null, sample: null, fresh: false, error: '' },
@@ -19,6 +31,7 @@ let taskReportAvailable = true;
 let queue = null;
 let queueAvailable = true;
 let queueRenderKey = '';
+const preview = { state: null, error: '' };
 let refreshing;
 let timer;
 
@@ -67,6 +80,17 @@ async function readQueue() {
   }
 }
 
+async function readPreview() {
+  try {
+    const { code, data } = await request('/api/preview/state');
+    if (code !== 200) throw new Error();
+    preview.state = data;
+    preview.error = '';
+  } catch {
+    preview.error = '无法读取预览状态';
+  }
+}
+
 async function readDevice(device) {
   try {
     const { code, data } = await request(`${device.path}/config`);
@@ -104,7 +128,7 @@ async function readDevice(device) {
 function refresh() {
   if (refreshing) return refreshing;
   clearTimeout(timer);
-  const jobs = [...Object.values(devices).map(readDevice), readTask(), readQueue()];
+  const jobs = [...Object.values(devices).map(readDevice), readTask(), readQueue(), readPreview()];
   if (!catalogLoaded) jobs.push(readCatalog());
   refreshing = Promise.all(jobs).finally(() => {
     refreshing = null;
@@ -191,8 +215,54 @@ function renderBlocker(id, message) {
   hint.hidden = !message;
 }
 
+function renderRobotControls() {
+  const { config, sample, fresh } = robot;
+  const status = sample?.status;
+  const blocked = pending ? '正在处理请求'
+    : !config?.session_connected ? '请先连接机械臂'
+    : !fresh ? '等待机械臂实时反馈'
+    : !status.remote || !status.safety_ok ? describeRobot(status)
+    : '';
+  robotSpeed.disabled = Boolean(blocked || status?.fault);
+  const vehicle = agv.fresh ? agv.sample.status : null;
+  const canResumeAtStation = vehicle && vehicle.speed.is_stop && !vehicle.emergency.active
+    && [0, 4, 5, 6].includes(vehicle.navigation.task_status) && [1, 3].includes(vehicle.location_status);
+  const reasons = {
+    pause: !Number.isInteger(config?.inputs?.pause) ? '未绑定暂停输入'
+      : status?.paused || !status?.running ? '程序运行中可暂停'
+      : status.fault ? '请先处理机械臂故障' : '',
+    resume: !status?.paused ? '暂停后可继续当前程序'
+      : status.fault || !status.motor ? '继续前须排除故障并确认电机使能'
+      : !config.start_allowed ? config.blocked_reason || '机械臂控制不可用'
+      : !canResumeAtStation ? '继续前须确认 AGV 已连接、停稳且定位有效' : '',
+    stop: !Number.isInteger(config?.inputs?.stop) ? '未绑定停止输入'
+      : !status?.running && !status?.paused ? '当前没有运行或暂停中的程序' : '',
+    clear_errors: !Number.isInteger(config?.inputs?.clear_error) ? '未绑定清错输入'
+      : status?.running || status?.paused ? '程序停止后可清除错误' : '',
+    set_speed: status?.fault ? '请先处理机械臂故障'
+      : !robotSpeed.validity.valid ? '请输入 1–100 的整数百分比' : '',
+  };
+  for (const [action, button] of Object.entries(robotControlButtons)) {
+    const reason = blocked || reasons[action];
+    button.disabled = Boolean(reason);
+    button.title = reason;
+  }
+  renderBlocker('robot-control-hint', blocked || (status?.paused ? reasons.resume : ''));
+}
+
 function taskText(task) {
+  const text = baseTaskText(task);
+  return task.parameters?.force_calibration ? `${text} · 力控标定` : text;
+}
+
+function baseTaskText(task) {
   const params = task.parameters;
+  if (task.kind === 'vision') {
+    const item = programs.find(({ program_id }) => program_id === params.program_id);
+    const mode = item?.int3_options?.find(([value]) => value === params.int3);
+    const plateText = params.int2 === null ? '' : ` · ${params.int2} 号盘`;
+    return `视觉检测 · ${params.program_id} · ${item?.name ?? '程序'}${mode ? ` · ${mode[1]}` : ''}${plateText}`;
+  }
   if (task.kind === 'home') return `回 Home · ${params.target_ids.join(' → ')}`;
   if (task.kind === 'navigate') return `AGV → ${params.target_ids.join(' → ')}`;
   const item = programs.find(({ program_id }) => program_id === params.program_id);
@@ -266,8 +336,30 @@ function renderQueue() {
   }));
 }
 
+function renderPreview() {
+  const { state } = preview;
+  const toggle = byId('preview-toggle');
+  const text = byId('preview-state');
+  const open = byId('preview-open');
+  if (!state) {
+    text.dataset.state = 'unknown';
+    text.textContent = preview.error || '读取状态中';
+    toggle.disabled = true;
+    open.hidden = true;
+    return;
+  }
+  text.dataset.state = state.enabled ? 'ready' : '';
+  text.textContent = !state.cameras_available ? '未配置相机服务'
+    : state.enabled ? `已开启 · ${state.viewers} 路观看 · 在线相机 ${state.cameras_online} 台` : '已关闭 · 不占用带宽';
+  toggle.textContent = state.enabled ? '关闭预览' : '开启预览';
+  toggle.disabled = pending || !state.cameras_available;
+  open.hidden = !state.enabled;
+}
+
 function render() {
+  renderPreview();
   renderDevice('robot', robot, describeRobot, (status) => !status.safety_ok || status.fault || status.running || status.paused || !status.remote);
+  renderRobotControls();
   renderDevice('agv', agv, describeAgv, (status) => status.emergency.active || !status.speed.is_stop || [1, 2, 3, 5].includes(status.navigation.task_status));
   const options = programs.map(({ program_id, name }) => [program_id, `${program_id} · ${name}`]);
   if (homeTask) options.push([homeTask.kind, homeTask.name]);
@@ -279,6 +371,15 @@ function render() {
   const defaultPower = powerOptions.find(([value]) => value === selected.int2_default);
   setOptions(power, defaultPower ? `默认 · ${defaultPower[1]}` : '选择电源操作', powerOptions);
   byId('power-field').hidden = powerOptions.length === 0;
+  const int3Options = selected?.int3_options || [];
+  const defaultInt3 = int3Options.find(([value]) => value === selected.int3_default);
+  setOptions(int3, defaultInt3 ? `默认 · ${defaultInt3[1]}` : '选择检测类型', int3Options);
+  byId('int3-field').hidden = int3Options.length === 0;
+  int3.disabled = pending || int3Options.length === 0;
+  const needsStation = !returningHome && Boolean(selected?.station);
+  byId('calibration-field').hidden = !needsStation;
+  forceCalibration.disabled = pending || !needsStation;
+  if (!needsStation) forceCalibration.checked = false;
   const allowedPlates = plates.filter((item) => !selected?.capability || item[selected.capability] === true);
   setOptions(plate, '选择测试盘', allowedPlates.map(({ int2, name }) => [int2, `${int2} · ${name || '名称未登记'}`]));
   byId('plate-field').hidden = !requiresPlate;
@@ -300,8 +401,12 @@ function render() {
   byId('server-task').dataset.state = serverTask?.http_status >= 400 ? 'error' : '';
   renderBlocker('server-task', taskHint);
   const deviceBlocker = pending ? '正在处理请求' : (queue ? '' : (waiting ? serverTask.message : controlBlockers()));
+  const visionTask = !returningHome && VISION_PROGRAMS.includes(Number(program.value));
   const selectionBlocker = returningHome ? (queue ? '' : '正在读取任务队列')
-    : !selected ? '请选择任务' : (requiresPlate && !plate.value ? '请选择测试盘' : '');
+    : !selected ? '请选择任务' : (requiresPlate && !plate.value ? '请选择测试盘'
+    : int3Options.length && !defaultInt3 && !int3.value ? '请选择检测类型'
+    : visionTask && !queue ? '视觉任务需要启用任务队列'
+    : visionTask && preview.state && !preview.state.cameras_available ? '未配置相机服务，无法执行视觉任务' : '');
   const programBlocker = deviceBlocker || selectionBlocker;
   renderBlocker('program-blocker', programBlocker);
   programConfirm.disabled = Boolean(programBlocker);
@@ -312,9 +417,13 @@ function render() {
 }
 
 function showResult(message, state, details) {
-  const result = byId('request-message');
-  result.textContent = message;
-  result.dataset.state = state;
+  const resultIds = details.path === robotControlPath ? ['request-message', 'robot-control-result'] : ['request-message'];
+  for (const id of resultIds) {
+    const result = byId(id);
+    result.textContent = message;
+    result.dataset.state = state;
+    result.hidden = false;
+  }
   byId('request-data').textContent = JSON.stringify(details, null, 2);
   byId('request-details').hidden = false;
 }
@@ -329,6 +438,13 @@ async function submit(path, body, label) {
     const { code, data } = await request(path, body);
     const queueOperation = path.startsWith('/api/tasks');
     const success = code >= 200 && code < 300;
+    const robotResult = {
+      pause: '程序已暂停',
+      resume: '当前程序已继续',
+      stop: '程序已停止，队列已暂停调度',
+      clear_errors: '机械臂故障反馈已清除',
+      set_speed: `控制器已确认写入 ${data.speed}% 速度倍率`,
+    };
     if (success && path === '/api/tasks/recover') {
       queue = data;
       serverTask = null;
@@ -338,17 +454,42 @@ async function submit(path, body, label) {
       : data.outcome === 'dispatched' ? '导航已下发'
       : data.outcome === 'unknown' ? '执行结果未知'
       : code === 202 ? '入队成功'
-      : success ? (queueOperation ? '队列已更新' : '连接成功') : `请求失败（HTTP ${code}）`;
+      : !success ? `请求失败（HTTP ${code}）`
+      : path === robotControlPath ? robotResult[body.action]
+      : path === '/api/preview/state' ? (data.enabled ? '人工预览已开启' : '人工预览已关闭')
+      : queueOperation ? '队列已更新' : '连接成功';
     const detail = data.message ? ` · ${data.message}` : '';
     showResult(status + detail, success ? 'connected' : 'error', { ...details, code, response: data });
   } catch (error) {
     showResult('响应未确认。请核对设备状态后再操作。', 'error', { ...details, error: error.message });
   } finally {
+    if (path === robotControlPath && refreshing) await refreshing;
     pending = false;
     Object.values(devices).forEach((device) => { device.fresh = false; });
     await refresh();
   }
 }
+
+function requestRobotControl(action) {
+  renderRobotControls();
+  const button = robotControlButtons[action];
+  if (button.disabled) return;
+  const body = { action, connection_id: robot.config.connection_id, confirmed: true };
+  if (action === 'set_speed') body.speed = robotSpeed.valueAsNumber;
+  const label = button.textContent;
+  const confirmation = action === 'stop' ? '停止当前机器人程序，并暂停后续任务调度？'
+    : action === 'set_speed' ? `将速度倍率设置为 ${body.speed}%？` : `确认${label}？`;
+  if (window.confirm(confirmation)) submit(robotControlPath, body, `正在${label}…`);
+}
+
+for (const action of ['pause', 'resume', 'stop', 'clear_errors']) {
+  robotControlButtons[action].addEventListener('click', () => requestRobotControl(action));
+}
+robotSpeed.addEventListener('input', renderRobotControls);
+byId('robot-control-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  requestRobotControl('set_speed');
+});
 
 byId('program-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -360,6 +501,12 @@ byId('program-form').addEventListener('submit', (event) => {
   const body = { program_id: Number(program.value), confirmed: true };
   if (!plate.disabled) body.int2 = Number(plate.value);
   if (!power.disabled && power.value !== '') body.int2 = Number(power.value);
+  if (!int3.disabled && int3.value !== '') body.int3 = Number(int3.value);
+  if (!forceCalibration.disabled && forceCalibration.checked) body.force_calibration = true;
+  if (VISION_PROGRAMS.includes(body.program_id) && queue) {
+    submit('/api/tasks', { ...body, kind: 'vision' }, '正在加入视觉检测任务…');
+    return;
+  }
   if (queue) {
     submit('/api/tasks', { ...body, kind: 'program' }, '正在加入任务队列…');
     return;
@@ -387,9 +534,14 @@ for (const [name, device] of Object.entries(devices)) {
     submit(`${device.path}/connection`, { host, connection_id }, '正在建立设备连接…');
   });
 }
-for (const input of [program, plate, power]) {
+byId('preview-toggle').addEventListener('click', () => {
+  if (!preview.state || byId('preview-toggle').disabled) return;
+  submit('/api/preview/state', { enabled: !preview.state.enabled }, preview.state.enabled ? '正在关闭预览…' : '正在开启预览…');
+});
+for (const input of [program, plate, power, int3]) {
   input.addEventListener('change', () => { programConfirm.checked = false; render(); });
 }
+forceCalibration.addEventListener('change', () => { programConfirm.checked = false; render(); });
 programConfirm.addEventListener('change', render);
 byId('refresh-feedback').addEventListener('click', refresh);
 document.addEventListener('visibilitychange', () => {

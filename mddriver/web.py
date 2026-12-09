@@ -24,6 +24,7 @@ from .agv import (
     sdk_available,
     validate_navigation_options,
 )
+from .cameras import CameraHub, PreviewGate
 from .config import (
     OUTPUT_INT_BASE,
     STATUS_REGISTER_COUNT,
@@ -37,8 +38,9 @@ from .config import (
 from .execution import WorkflowExecution
 from .modbus import ModbusError
 from .programs import HOME_STATION, PLATES, PROGRAMS
-from .robot import RobotController, RobotStatus, StartRejected
+from .robot import RobotController, RobotControlUnknown, RobotStatus, StartRejected
 from .task_queue import QueueConflict, TaskQueue
+from .vision import VisionCoordinator
 from .workflow import Workflow, WorkflowUnknown
 
 STATIC = Path(__file__).with_name("static")
@@ -56,19 +58,26 @@ TASK_ASSETS = {
     "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
 }
 ROBOT_POST = {
-    "/api/start", "/api/write", "/api/programs/start", "/api/connection",
-    "/api/settings", "/api/disconnect",
+    "/api/start",
+    "/api/write",
+    "/api/programs/start",
+    "/api/connection",
+    "/api/settings",
+    "/api/disconnect",
+    "/api/robot/control",
 }
-AGV_POST = {
-    "/api/agv/connection", "/api/agv/settings", "/api/agv/disconnect",
-    "/api/agv/navigate", "/api/agv/control",
-}
+AGV_POST = {"/api/agv/connection", "/api/agv/settings", "/api/agv/disconnect", "/api/agv/navigate", "/api/agv/control"}
 AGV_NAVIGATION_CONTROLS = ("pause", "resume", "cancel")
 DIRECT_TASKS = {"/api/programs/start", "/api/agv/navigate"}
 QUEUE_POST = {
-    "/api/tasks", "/api/tasks/reorder", "/api/tasks/cancel", "/api/tasks/pause", "/api/tasks/resume",
+    "/api/tasks",
+    "/api/tasks/reorder",
+    "/api/tasks/cancel",
+    "/api/tasks/pause",
+    "/api/tasks/resume",
     "/api/tasks/recover",
 }
+PREVIEW_STATE = "/api/preview/state"
 
 
 @dataclass(frozen=True)
@@ -97,9 +106,7 @@ class FeedbackSample:
             return None if include_plan_id else self.status
         if include_plan_id:
             return self.status
-        registers = {
-            k: v for k, v in self.status["registers"].items() if k < OUTPUT_INT_BASE
-        }
+        registers = {k: v for k, v in self.status["registers"].items() if k < OUTPUT_INT_BASE}
         return {**self.status, "registers": registers, "plan_id": None}
 
 
@@ -116,9 +123,7 @@ class Connection:
 
     @property
     def reconfiguration_locked(self) -> bool:
-        return self.controller is not None and (
-            not self.allow_start or self.controller.blocked_reason is not None
-        )
+        return self.controller is not None and (not self.allow_start or self.controller.blocked_reason is not None)
 
     @property
     def blocked_reason(self) -> str | None:
@@ -131,8 +136,9 @@ class Connection:
         return self.controller.config.control_blocked_reason
 
     def settings(self, *, can_configure: bool) -> dict:
-        connected = self.controller is not None
-        config = self.controller.config if connected else RobotConfig()
+        controller = self.controller
+        connected = controller is not None
+        config = controller.config if controller is not None else RobotConfig()
         blocked_reason = self.blocked_reason
         return {
             "connection_id": self.id,
@@ -159,9 +165,7 @@ class Connection:
             "exclusive_control_word": config.exclusive_control_word,
             "start_allowed": blocked_reason is None,
             "manual_write_allowed": (
-                self.controller is not None
-                and self.allow_start
-                and self.controller.blocked_reason is None
+                self.controller is not None and self.allow_start and self.controller.blocked_reason is None
             ),
             "blocked_reason": blocked_reason,
         }
@@ -179,25 +183,21 @@ class AgvConnection:
 
     @property
     def blocked_reason(self) -> str | None:
-        if not sdk_available() and (
-            self.controller is None or self.controller._client_factory is None
-        ):
+        if not sdk_available() and (self.controller is None or self.controller._client_factory is None):
             return "未安装 flexiv_amr SDK（请使用 Python 3.12 并安装对应平台 wheel）"
         if self.controller is None:
             return "请先填写 AGV IP 并连接"
         return None
 
     def settings(self, *, can_configure: bool) -> dict:
-        connected = self.controller is not None
-        config = self.controller.config if connected else AgvConfig()
+        controller = self.controller
+        connected = controller is not None
+        config = controller.config if controller is not None else AgvConfig()
         blocked_reason = self.blocked_reason
         return {
             "connection_id": self.id,
             "sdk_available": sdk_available()
-            or (
-                self.controller is not None
-                and self.controller._client_factory is not None
-            ),
+            or (self.controller is not None and self.controller._client_factory is not None),
             "can_configure": can_configure,
             "mode": "agv" if connected else "disconnected",
             "session_connected": self.session_connected,
@@ -230,12 +230,17 @@ class WebServer(ThreadingHTTPServer):
         managed: bool = False,
         listen: str = "127.0.0.1",
         lan_network: IPv4Network | None = None,
+        camera_hub: CameraHub | None = None,
+        preview_gate: PreviewGate | None = None,
     ):
         if lan_network is not None and (not managed or IPv4Address(listen) not in lan_network):
             raise ValueError("局域网监听需要启用流程联锁，且监听地址须属于指定网段")
         if lan_network is None and not (listen == "127.0.0.1" or (managed and listen == "0.0.0.0")):
             raise ValueError("指定局域网地址时须配置访问网段，全部接口监听须启用流程 API")
         self.lan_network = lan_network
+        self.camera_hub = camera_hub
+        self.preview_gate = preview_gate or PreviewGate()
+        self.vision = VisionCoordinator() if managed else None
         self.workflow = Workflow() if managed else None
         self.workflow_command = Lock()
         self.task_report: TaskReport | None = None
@@ -257,7 +262,7 @@ class WebServer(ThreadingHTTPServer):
         if managed:
             self.task_queue = TaskQueue(self)
             self._robot_keepalive_thread = Thread(
-                target=self._keep_robot_session, name="mddriver-modbus-keepalive", daemon=True,
+                target=self._keep_robot_session, name="mddriver-modbus-keepalive", daemon=True
             )
             self._robot_keepalive_thread.start()
 
@@ -306,11 +311,13 @@ class WebServer(ThreadingHTTPServer):
                 if agv is not None:
                     agv.disconnect()
         finally:
+            if self.camera_hub is not None:
+                self.camera_hub.close()
             super().server_close()
 
 
 class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
-    server: WebServer
+    server: WebServer  # ty: ignore[incompatible-mutable-override]
     _report_task = False
 
     def setup(self) -> None:
@@ -324,8 +331,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         )
         self.end_headers()
         self.wfile.write(content)
@@ -363,6 +369,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         hosts = self.headers.get_all("Host", [])
         suffix = "" if port == 80 else f":{port}"
         listen = self.server.server_address[0]
+        assert isinstance(listen, str)
         network = self.server.lan_network
         if network is not None and IPv4Address(self.client_address[0]) not in network:
             return None
@@ -381,7 +388,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             return
         assets = TASK_ASSETS if self.server.workflow is not None else ASSETS
         if self.path in ("/", "/api/health") and self.server.workflow is not None:
-            self._json(HTTPStatus.OK, {"ok": True, "mode": "managed", "programs": "/api/programs", "plates": "/api/plates"})
+            self._json(
+                HTTPStatus.OK, {"ok": True, "mode": "managed", "programs": "/api/programs", "plates": "/api/plates"}
+            )
         elif self.path == "/api/tasks/current" and self.server.workflow is not None:
             task = self.server.task_report
             self._json(HTTPStatus.OK, {"task": asdict(task) if task is not None else None})
@@ -393,17 +402,17 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                 self._error(HTTPStatus.NOT_FOUND, "任务不存在或已超出保留范围")
             else:
                 self._json(HTTPStatus.OK, view)
+        elif self.path == PREVIEW_STATE:
+            self._json(HTTPStatus.OK, self._preview_state())
         elif self.path == "/api/programs":
-            catalog = {"programs": [
-                {"program_id": key, **asdict(program)} for key, program in PROGRAMS.items()
-            ]}
+            catalog: dict[str, object] = {
+                "programs": [{"program_id": key, **asdict(program)} for key, program in PROGRAMS.items()]
+            }
             if self.server.workflow is not None:
                 catalog["home"] = {"kind": "home", "name": "回 Home", "station": HOME_STATION}
             self._json(HTTPStatus.OK, catalog)
         elif self.path == "/api/plates":
-            self._json(HTTPStatus.OK, {"plates": [
-                {"int2": key, **asdict(plate)} for key, plate in PLATES.items()
-            ]})
+            self._json(HTTPStatus.OK, {"plates": [{"int2": key, **asdict(plate)} for key, plate in PLATES.items()]})
         elif self.path in assets:
             filename, media_type = assets[self.path]
             self._response(HTTPStatus.OK, (STATIC / filename).read_bytes(), media_type)
@@ -414,10 +423,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             settings = self.server.connection.settings(can_configure=self.server.can_configure)
             if self.server.workflow is not None:
                 settings.update(manual_write_allowed=False, program_api=True)
-            self._json(
-                HTTPStatus.OK,
-                settings,
-            )
+            self._json(HTTPStatus.OK, settings)
         elif self.path in ("/api/status", "/api/status?include_plan_id=0"):
             self._get_status(include_plan_id=self.path == "/api/status")
         elif urlsplit(self.path).path == "/api/status":
@@ -434,17 +440,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             ):
                 self._error(HTTPStatus.BAD_REQUEST, "轮询参数无效")
                 return
-            self._get_status(
-                include_plan_id=query["include_plan_id"] == ["1"],
-                poll_revision=int(revision[0]),
-            )
+            self._get_status(include_plan_id=query["include_plan_id"] == ["1"], poll_revision=int(revision[0]))
         elif self.path == "/api/agv/config":
-            self._json(
-                HTTPStatus.OK,
-                self.server.agv_connection.settings(
-                    can_configure=self.server.can_configure_agv
-                ),
-            )
+            self._json(HTTPStatus.OK, self.server.agv_connection.settings(can_configure=self.server.can_configure_agv))
         elif self.path == "/api/agv/status":
             self._get_agv_status()
         elif urlsplit(self.path).path == "/api/agv/status":
@@ -464,8 +462,19 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         else:
             self._error(HTTPStatus.NOT_FOUND, "页面不存在")
 
+    def _preview_state(self) -> dict:
+        return {"ok": True, **self.server.preview_gate.state(self.server.camera_hub)}
+
+    def _set_preview(self, payload: dict) -> None:
+        enabled = payload.get("enabled")
+        if payload.keys() != {"enabled"} or type(enabled) is not bool:
+            self._error(HTTPStatus.BAD_REQUEST, "请传入 {\"enabled\": true 或 false}")
+            return
+        self.server.preview_gate.set_enabled(enabled)
+        self._json(HTTPStatus.OK, self._preview_state())
+
     def _poll_reply(self, connection: Connection, status: dict | None = None) -> None:
-        payload = {
+        payload: dict[str, object] = {
             "ok": True,
             "connection_id": connection.id,
             "session_connected": connection.session_connected,
@@ -476,13 +485,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             payload.update(status=status, sampled_at=connection.feedback.sampled_at)
         self._json(HTTPStatus.OK, payload)
 
-    def _get_status(
-        self, *, include_plan_id: bool, poll_revision: int | None = None
-    ) -> None:
+    def _get_status(self, *, include_plan_id: bool, poll_revision: int | None = None) -> None:
         polling = poll_revision is not None
-        if (
-            polling and self.server.command_pending.locked()
-        ) or not self.server.operation.acquire(blocking=False):
+        if (polling and self.server.command_pending.locked()) or not self.server.operation.acquire(blocking=False):
             if polling and self.server.connection.id != poll_revision:
                 self._error(HTTPStatus.CONFLICT, "当前连接已变化，请重新加载页面")
             elif polling:
@@ -499,12 +504,8 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             if controller is None:
                 self._error(HTTPStatus.CONFLICT, "请先连接机器人")
                 return
-            if not connection.session_connected and (
-                polling or self.server.can_configure
-            ):
-                self._error(
-                    HTTPStatus.CONFLICT, "Modbus TCP 会话已断开，请重新连接机器人"
-                )
+            if not connection.session_connected and (polling or self.server.can_configure):
+                self._error(HTTPStatus.CONFLICT, "Modbus TCP 会话已断开，请重新连接机器人")
                 return
             sample = connection.feedback
             if polling:
@@ -515,11 +516,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                     self._poll_reply(connection, sample.for_request(include_plan_id))
                     return
                 self.server.poll_in_progress.set()
-            read_status = (
-                controller.read_status
-                if connection.session_connected
-                else controller.connect
-            )
+            read_status = controller.read_status if connection.session_connected else controller.connect
             status = self._read_status(read_status, sample)
             if status is not None:
                 sample.save(status)
@@ -530,9 +527,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self.server.operation.release()
 
     def _read_status(
-        self,
-        read_status: Callable[[], RobotStatus],
-        feedback: FeedbackSample | None = None,
+        self, read_status: Callable[[], RobotStatus], feedback: FeedbackSample | None = None
     ) -> dict | None:
         try:
             return asdict(read_status())
@@ -552,13 +547,13 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         if host is None or (origin != [f"http://{host}"] and (origin or not managed)):
             self._error(HTTPStatus.FORBIDDEN, "操作请求必须来自允许的网段和来源")
             return
-        if self.path not in ROBOT_POST and self.path not in AGV_POST and self.path not in QUEUE_POST:
+        if self.path not in ROBOT_POST and self.path not in AGV_POST and self.path not in QUEUE_POST and self.path != PREVIEW_STATE:
             self._error(HTTPStatus.NOT_FOUND, "接口不存在")
             return
         if managed and self.path in ("/api/start", "/api/write"):
             self._error(HTTPStatus.FORBIDDEN, "流程 API 请使用 /api/programs/start 执行程序")
             return
-        if not managed and self.path == "/api/programs/start":
+        if not managed and self.path in ("/api/programs/start", "/api/robot/control"):
             self._error(HTTPStatus.CONFLICT, "程序接口需要启用流程 API")
             return
         if self.headers.get_content_type() != "application/json":
@@ -575,13 +570,22 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_REQUEST, "无法读取操作请求")
             return
 
+        if self.path == PREVIEW_STATE:
+            self._set_preview(payload)
+            return
         if self.path in QUEUE_POST:
             self._handle_task_queue(payload)
             return
 
         handle = self._handle_agv_post if self.path in AGV_POST else self._handle_robot_post
-        if not managed or (
-            self.path == "/api/agv/control" and payload.get("action") in AGV_NAVIGATION_CONTROLS
+        if self.path == "/api/robot/control" and payload.get("action") == "resume":
+            # AGV navigation and recovery use the same AGV-then-robot lock order.
+            with self.server.agv_operation:
+                handle(payload)
+        elif (
+            not managed
+            or self.path == "/api/robot/control"
+            or (self.path == "/api/agv/control" and payload.get("action") in AGV_NAVIGATION_CONTROLS)
         ):
             handle(payload)
         elif self.server.workflow_command.acquire(blocking=False):
@@ -619,9 +623,10 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         try:
             if self.path == "/api/tasks":
                 task = queue.submit(payload)
-                self._json(HTTPStatus.ACCEPTED, {
-                    "task": task.view(), "status_url": f"/api/tasks/{task.id}", "message": "任务已登记",
-                })
+                self._json(
+                    HTTPStatus.ACCEPTED,
+                    {"task": task.view(), "status_url": f"/api/tasks/{task.id}", "message": "任务已登记"},
+                )
                 return
             if self.path == "/api/tasks/reorder":
                 queue.reorder(payload.get("task_ids"), payload.get("expected_order"))
@@ -698,16 +703,14 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             if not acquired and self.server.poll_in_progress.is_set():
                 # At most one interactive action waits for an in-flight status read.
                 controller = self.server.connection.controller
-                timeout = (
-                    controller.config.io_timeout if controller is not None else 1.0
-                )
+                timeout = controller.config.io_timeout if controller is not None else 1.0
                 acquired = self.server.operation.acquire(timeout=2 * timeout + 0.5)
             if not acquired:
                 self._error(HTTPStatus.CONFLICT, "已有机器人操作进行中")
                 return
             connection = self.server.connection
             revision = payload.get("connection_id")
-            if (self.server.can_configure or revision is not None) and (
+            if (self.server.can_configure or revision is not None or self.path == "/api/robot/control") and (
                 type(revision) is not int or revision != connection.id
             ):
                 self._error(HTTPStatus.CONFLICT, "当前连接已变化，请刷新页面后再操作")
@@ -715,6 +718,8 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                 self._start(connection, payload)
             elif self.path == "/api/write":
                 self._write(connection, payload)
+            elif self.path == "/api/robot/control":
+                self._robot_control(connection, payload)
             elif self.path == "/api/settings":
                 self._update_settings(connection, payload)
             elif self.path == "/api/disconnect":
@@ -726,21 +731,76 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                 self.server.operation.release()
             self.server.command_pending.release()
 
+    def _robot_control(self, connection: Connection, payload: dict) -> None:
+        action = payload.get("action")
+        fields = {"action", "connection_id", "confirmed"}
+        if action == "set_speed":
+            fields.add("speed")
+        speed = payload.get("speed")
+        if action not in ("pause", "resume", "stop", "clear_errors", "set_speed"):
+            self._error(HTTPStatus.BAD_REQUEST, "机器人操作须为 pause、resume、stop、clear_errors 或 set_speed")
+            return
+        if payload.get("confirmed") is not True or payload.keys() - fields:
+            self._error(HTTPStatus.BAD_REQUEST, "请传入 confirmed: true 和该操作支持的参数")
+            return
+        if action == "set_speed" and (type(speed) is not int or not 1 <= speed <= 100):
+            self._error(HTTPStatus.BAD_REQUEST, "speed 须为 1–100 的整数百分比")
+            return
+        arm = connection.controller
+        if arm is None or not connection.session_connected or not connection.allow_start:
+            self._error(HTTPStatus.CONFLICT, "请先连接机械臂并启用控制")
+            return
+        queue = self.server.task_queue
+        assert queue is not None
+        try:
+            resume_program = None
+            if action == "resume":
+                workflow = self.server.workflow
+                agv = self.server.agv_connection
+                assert workflow is not None
+                if agv.controller is None or not agv.session_connected:
+                    raise AgvRejected("继续程序前请先连接 AGV 并确认其停稳")
+                resume_program = workflow.program_for_resume(agv.controller.read_status(), self._workflow_connection())
+            outcome, status = arm.control(action, speed, resume_program=resume_program)
+        except (StartRejected, AgvRejected) as exc:
+            self._error(HTTPStatus.CONFLICT, str(exc))
+            return
+        except AgvError as exc:
+            self.server.agv_connection.feedback.save(None, error=str(exc))
+            self._error(HTTPStatus.BAD_GATEWAY, f"无法确认 AGV 状态。{exc}")
+            return
+        except (RobotControlUnknown, ModbusError) as exc:
+            connection.feedback.save(None, error=str(exc))
+            if isinstance(exc, RobotControlUnknown):
+                queue.pause()
+                self._error(HTTPStatus.BAD_GATEWAY, str(exc), outcome="unknown")
+            else:
+                self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+            return
+        if action == "stop":
+            queue.pause()
+            workflow = self.server.workflow
+            assert workflow is not None
+            workflow.invalidate_completion()
+        sample = asdict(status)
+        if action != "set_speed":
+            connection.feedback.save(sample)
+        result: dict[str, object] = {"ok": True, "action": action, "outcome": outcome, "status": sample}
+        if action == "set_speed":
+            result["speed"] = speed
+        self._json(HTTPStatus.OK, result)
+
     def _switch_connection(self, previous: Connection, payload: dict) -> None:
         if not self.server.can_configure:
             self._error(HTTPStatus.CONFLICT, "当前连接由启动配置文件指定")
             return
         if previous.reconfiguration_locked:
-            self._error(
-                HTTPStatus.CONFLICT, previous.blocked_reason or "当前配置已锁定"
-            )
+            self._error(HTTPStatus.CONFLICT, previous.blocked_reason or "当前配置已锁定")
             return
 
         controller = previous.controller
         try:
-            config = parse_robot_connection(
-                payload, controller.config if controller is not None else None
-            )
+            config = parse_robot_connection(payload, controller.config if controller is not None else None)
             include_plan_id = payload.get("include_plan_id", True)
             if type(include_plan_id) is not bool:
                 raise ValueError("include_plan_id 必须为布尔值")
@@ -748,17 +808,15 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
             return
 
-        same_endpoint = controller is not None and (
-            controller.config.host,
-            controller.config.port,
-        ) == (config.host, config.port)
+        same_endpoint = controller is not None and (controller.config.host, controller.config.port) == (
+            config.host,
+            config.port,
+        )
         if self.server.workflow is not None and not same_endpoint:
             config = replace(config, exclusive_control_word=False)
-        if same_endpoint:
+        if controller is not None and same_endpoint:
             candidate = controller
-            status = self._read_status(
-                lambda: candidate.connect(config), previous.feedback
-            )
+            status = self._read_status(lambda: candidate.connect(config), previous.feedback)
         else:
             candidate = RobotController(config)
             status = self._read_status(candidate.connect)
@@ -787,9 +845,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._error(HTTPStatus.CONFLICT, "当前连接由启动配置文件指定")
             return
         if previous.reconfiguration_locked:
-            self._error(
-                HTTPStatus.CONFLICT, previous.blocked_reason or "当前配置已锁定"
-            )
+            self._error(HTTPStatus.CONFLICT, previous.blocked_reason or "当前配置已锁定")
             return
         controller = previous.controller
         if controller is None:
@@ -806,9 +862,13 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
 
         status: dict | None = None
         if previous.session_connected:
-            status = self._read_status(
-                lambda: controller.update_settings(config), previous.feedback
-            )
+
+            def _apply_settings() -> RobotStatus:
+                updated = controller.update_settings(config)
+                assert updated is not None
+                return updated
+
+            status = self._read_status(_apply_settings, previous.feedback)
             if status is None:
                 return
         else:
@@ -827,11 +887,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             {
                 "ok": True,
                 "config": connection.settings(can_configure=True),
-                "status": (
-                    connection.feedback.for_request(include_plan_id)
-                    if status is not None
-                    else None
-                ),
+                "status": (connection.feedback.for_request(include_plan_id) if status is not None else None),
                 "sampled_at": connection.feedback.sampled_at,
             },
         )
@@ -839,17 +895,11 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
     def _disconnect(self, connection: Connection) -> None:
         if connection.controller is not None:
             connection.controller.disconnect()
-        connection = Connection(
-            connection.id + 1, connection.controller, connection.allow_start
-        )
+        connection = Connection(connection.id + 1, connection.controller, connection.allow_start)
         self.server.connection = connection
         self._json(
             HTTPStatus.OK,
-            {
-                "ok": True,
-                "config": connection.settings(can_configure=self.server.can_configure),
-                "status": None,
-            },
+            {"ok": True, "config": connection.settings(can_configure=self.server.can_configure), "status": None},
         )
 
     def _start(self, connection: Connection, payload: dict) -> None:
@@ -887,9 +937,14 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         try:
             if payload.get("confirmed") is not True:
                 raise ValueError("请求必须包含 confirmed: true")
-            if payload.keys() - {"program_id", "int2", "confirmed", "connection_id"}:
-                raise ValueError("程序启动仅接受 program_id、int2、confirmed 和 connection_id")
-            result = self._execute_program(payload.get("program_id"), payload.get("int2"))
+            if payload.keys() - {"program_id", "int2", "int3", "force_calibration", "confirmed", "connection_id"}:
+                raise ValueError("程序启动仅接受 program_id、int2、int3、force_calibration、confirmed 和 connection_id")
+            calibrate = payload.get("force_calibration", False)
+            if type(calibrate) is not bool:
+                raise ValueError("force_calibration 必须是布尔值")
+            result = self._execute_program(
+                payload.get("program_id"), payload.get("int2"), payload.get("int3"), force_calibration=calibrate
+            )
         except ValueError as exc:
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
             return
@@ -915,11 +970,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
     def _start_response(self, connection: Connection, result: dict) -> None:
         result["connection_id"] = connection.id
         result["session_connected"] = connection.session_connected
-        code = {
-            "started": HTTPStatus.OK,
-            "rejected": HTTPStatus.CONFLICT,
-            "unknown": HTTPStatus.BAD_GATEWAY,
-        }[result["outcome"]]
+        code = {"started": HTTPStatus.OK, "rejected": HTTPStatus.CONFLICT, "unknown": HTTPStatus.BAD_GATEWAY}[
+            result["outcome"]
+        ]
         self._json(code, result)
 
     def _write(self, connection: Connection, payload: dict) -> None:
@@ -971,10 +1024,8 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             },
         )
 
-    def _agv_poll_reply(
-        self, connection: AgvConnection, status: dict | None = None
-    ) -> None:
-        payload = {
+    def _agv_poll_reply(self, connection: AgvConnection, status: dict | None = None) -> None:
+        payload: dict[str, object] = {
             "ok": True,
             "connection_id": connection.id,
             "session_connected": connection.session_connected,
@@ -985,11 +1036,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             payload.update(status=status, sampled_at=connection.feedback.sampled_at)
         self._json(HTTPStatus.OK, payload)
 
-    def _read_agv_status(
-        self,
-        reader: Callable[[], object],
-        feedback: FeedbackSample | None = None,
-    ) -> dict | None:
+    def _read_agv_status(self, reader: Callable[[], AgvStatus], feedback: FeedbackSample | None = None) -> dict | None:
         try:
             return asdict(reader())
         except AgvError as exc:
@@ -1003,13 +1050,11 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
 
     def _get_agv_status(self, *, poll_revision: int | None = None) -> None:
         polling = poll_revision is not None
-        if (
-            polling and self.server.agv_command_pending.locked()
-        ) or not self.server.agv_operation.acquire(blocking=False):
+        if (polling and self.server.agv_command_pending.locked()) or not self.server.agv_operation.acquire(
+            blocking=False
+        ):
             if polling and self.server.agv_connection.id != poll_revision:
-                self._agv_error(
-                    HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请重新加载页面"
-                )
+                self._agv_error(HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请重新加载页面")
             elif polling:
                 self._agv_poll_reply(self.server.agv_connection)
             else:
@@ -1018,17 +1063,13 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         try:
             connection = self.server.agv_connection
             if polling and connection.id != poll_revision:
-                self._agv_error(
-                    HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请重新加载页面"
-                )
+                self._agv_error(HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请重新加载页面")
                 return
             controller = connection.controller
             if controller is None:
                 self._agv_error(HTTPStatus.CONFLICT, "请先连接 AGV")
                 return
-            if not connection.session_connected and (
-                polling or self.server.can_configure_agv
-            ):
+            if not connection.session_connected and (polling or self.server.can_configure_agv):
                 self._agv_error(HTTPStatus.CONFLICT, "AGV 会话已断开，请重新连接")
                 return
             sample = connection.feedback
@@ -1040,11 +1081,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
                     self._agv_poll_reply(connection, sample.status)
                     return
                 self.server.agv_poll_in_progress.set()
-            reader = (
-                controller.read_status
-                if connection.session_connected
-                else controller.connect
-            )
+            reader = controller.read_status if connection.session_connected else controller.connect
             status = self._read_agv_status(reader, sample)
             if status is not None:
                 workflow = self.server.workflow
@@ -1067,19 +1104,14 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         acquired = self.server.agv_operation.acquire(blocking=False)
         try:
             navigation_control = (
-                self.server.workflow is not None and self.path == "/api/agv/control"
+                self.server.workflow is not None
+                and self.path == "/api/agv/control"
                 and payload.get("action") in AGV_NAVIGATION_CONTROLS
             )
             if not acquired and (navigation_control or self.server.agv_poll_in_progress.is_set()):
                 controller = self.server.agv_connection.controller
-                timeout = (
-                    (controller.config.recv_timeout_ms / 1000.0)
-                    if controller is not None
-                    else 3.0
-                )
-                acquired = self.server.agv_operation.acquire(
-                    timeout=min(2 * timeout + 0.5, 10.0)
-                )
+                timeout = (controller.config.recv_timeout_ms / 1000.0) if controller is not None else 3.0
+                acquired = self.server.agv_operation.acquire(timeout=min(2 * timeout + 0.5, 10.0))
             if not acquired:
                 self._agv_error(HTTPStatus.CONFLICT, "已有 AGV 操作进行中")
                 return
@@ -1088,9 +1120,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             if (self.server.can_configure_agv or revision is not None) and (
                 type(revision) is not int or revision != connection.id
             ):
-                self._agv_error(
-                    HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请刷新页面后再操作"
-                )
+                self._agv_error(HTTPStatus.CONFLICT, "当前 AGV 连接已变化，请刷新页面后再操作")
             elif self.path == "/api/agv/connection":
                 self._agv_switch_connection(connection, payload)
             elif self.path == "/api/agv/settings":
@@ -1112,9 +1142,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             return
         controller = previous.controller
         try:
-            config = parse_agv_connection(
-                payload, controller.config if controller is not None else None
-            )
+            config = parse_agv_connection(payload, controller.config if controller is not None else None)
         except ValueError as exc:
             self._agv_error(HTTPStatus.BAD_REQUEST, str(exc))
             return
@@ -1144,11 +1172,9 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         if workflow is not None and workflow.navigation is not None and not same_transport:
             self._agv_error(HTTPStatus.CONFLICT, "请先结束当前导航，再切换 AGV")
             return
-        if same_transport:
+        if controller is not None and same_transport:
             candidate = controller
-            status = self._read_agv_status(
-                lambda: candidate.connect(config), previous.feedback
-            )
+            status = self._read_agv_status(lambda: candidate.connect(config), previous.feedback)
         else:
             candidate = AgvController(config)
             status = self._read_agv_status(candidate.connect)
@@ -1192,13 +1218,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
 
         connection = AgvConnection(previous.id + 1, controller, previous.feedback)
         self.server.agv_connection = connection
-        self._json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "config": connection.settings(can_configure=True),
-            },
-        )
+        self._json(HTTPStatus.OK, {"ok": True, "config": connection.settings(can_configure=True)})
 
     def _agv_disconnect(self, connection: AgvConnection) -> None:
         if connection.controller is not None:
@@ -1209,9 +1229,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             HTTPStatus.OK,
             {
                 "ok": True,
-                "config": next_connection.settings(
-                    can_configure=self.server.can_configure_agv
-                ),
+                "config": next_connection.settings(can_configure=self.server.can_configure_agv),
                 "status": None,
             },
         )

@@ -6,6 +6,16 @@ import json
 import socket
 import struct
 import threading
+from contextlib import suppress
+from typing import TypedDict
+
+
+class SeerPorts(TypedDict):
+    status_port: int
+    control_port: int
+    navigation_port: int
+    config_port: int
+    operation_port: int
 
 
 class _SeerModel:
@@ -241,7 +251,7 @@ class _ChannelServer:
         while not self._stop.is_set():
             try:
                 conn, _ = self._sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -256,7 +266,7 @@ class _ChannelServer:
                 return None
             try:
                 chunk = conn.recv(size - len(buf))
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 return None
@@ -287,29 +297,21 @@ class _ChannelServer:
         except OSError:
             return
         finally:
-            try:
+            with suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
 
     def close(self) -> None:
         self._stop.set()
-        try:
+        with suppress(OSError):
             self._sock.close()
-        except OSError:
-            pass
         with self._lock:
             clients = list(self._clients)
             self._clients.clear()
         for conn in clients:
-            try:
+            with suppress(OSError):
                 conn.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
+            with suppress(OSError):
                 conn.close()
-            except OSError:
-                pass
         self._thread.join(timeout=2)
 
 
@@ -331,7 +333,7 @@ class SeerSimulator:
         self._channels.clear()
 
     @property
-    def ports(self) -> dict[str, int]:
+    def ports(self) -> SeerPorts:
         return {
             "status_port": self._channels["status"].port,
             "control_port": self._channels["control"].port,

@@ -13,6 +13,8 @@ class Program:
     capability: str | None = None
     int2_options: tuple[tuple[int, str], ...] = ()
     int2_default: int | None = None
+    int3_options: tuple[tuple[int, str], ...] = ()
+    int3_default: int | None = None
 
 
 PROGRAMS = {
@@ -27,7 +29,13 @@ PROGRAMS = {
     9: Program("从中转位取盘", "LM1", True),
     10: Program("将盘放回标准盘架", "LM4", True),
     11: Program("将盘从 stage 取出，按下盘上按钮后放回 stage", "LM1", True, "button"),
+    12: Program(
+        "视觉拍照检测", "LM1", int3_options=((1, "开关机拍照"), (2, "stage 放入检测拍照")), int3_default=1
+    ),
 }
+
+# Programs whose robot plan waits for a camera handshake; they run as `vision` tasks.
+VISION_PROGRAMS = frozenset({11, 12})
 
 
 @dataclass(frozen=True)
@@ -63,9 +71,22 @@ PLATES = {
 }
 
 
+def validate_int3(program: Program, int3: object) -> int | None:
+    if not program.int3_options:
+        if int3 is not None:
+            raise ValueError("此程序不接受 int3")
+        return None
+    if int3 is None:
+        int3 = program.int3_default
+    if type(int3) is not int or int3 not in dict(program.int3_options):
+        labels = "、".join(f"{value}（{name}）" for value, name in program.int3_options)
+        raise ValueError(f"int3 必须是 {labels}")
+    return int3
+
+
 def validate_program(program_id: object, int2: object) -> tuple[Program, int | None]:
     if type(program_id) is not int or program_id not in PROGRAMS:
-        raise ValueError("program_id 必须是 1–11 的整数")
+        raise ValueError("program_id 必须是 1–12 的整数")
     program = PROGRAMS[program_id]
     if int2 is None:
         int2 = program.int2_default

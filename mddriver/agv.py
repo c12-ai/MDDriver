@@ -5,10 +5,12 @@ from __future__ import annotations
 import math
 import time
 import tomllib
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
+from typing import TypeGuard
 
 try:
     import flexiv_amr as _flexiv_amr
@@ -23,15 +25,7 @@ DEFAULT_CONFIG_PORT = 19207
 DEFAULT_OPERATION_PORT = 19210
 DEFAULT_TIMEOUT_MS = 3000
 
-_NAV_STATUS_LABELS = {
-    0: "无任务",
-    1: "等待中",
-    2: "导航中",
-    3: "已暂停",
-    4: "已完成",
-    5: "失败",
-    6: "已取消",
-}
+_NAV_STATUS_LABELS = {0: "无任务", 1: "等待中", 2: "导航中", 3: "已暂停", 4: "已完成", 5: "失败", 6: "已取消"}
 
 _BLOCK_REASON_LABELS = {
     0: "超声波",
@@ -47,12 +41,7 @@ _BLOCK_REASON_LABELS = {
     10: "DI 超声波",
 }
 
-_LOCATION_STATUS_LABELS = {
-    0: "定位失败",
-    1: "定位成功",
-    2: "重定位中",
-    3: "定位完成",
-}
+_LOCATION_STATUS_LABELS = {0: "定位失败", 1: "定位成功", 2: "重定位中", 3: "定位完成"}
 
 
 class AgvError(Exception):
@@ -73,14 +62,16 @@ def sdk_available() -> bool:
 
 def _require_sdk():
     if _flexiv_amr is None:
-        raise AgvError(
-            "未安装 flexiv_amr SDK（请使用 Python 3.12 并安装对应平台的 flexiv_amr wheel）"
-        )
+        raise AgvError("未安装 flexiv_amr SDK（请使用 Python 3.12 并安装对应平台的 flexiv_amr wheel）")
     return _flexiv_amr
 
 
-def _int_between(value: object, minimum: int, maximum: int) -> bool:
+def _int_between(value: object, minimum: int, maximum: int) -> TypeGuard[int]:
     return type(value) is int and minimum <= value <= maximum
+
+
+def _is_real_number(value: object) -> TypeGuard[int | float]:
+    return type(value) is int or type(value) is float
 
 
 def _validate_station_name(value: object, label: str = "站点 ID") -> str:
@@ -120,13 +111,9 @@ def parse_target_stations(raw: object) -> tuple[str, ...]:
 
 
 def validate_navigation_options(max_speed: object, angle: object, method: object) -> None:
-    if max_speed is not None and (
-        type(max_speed) not in (int, float) or not 0.05 <= max_speed <= 3.0
-    ):
+    if max_speed is not None and (not _is_real_number(max_speed) or not 0.05 <= max_speed <= 3.0):
         raise ValueError("最大线速度必须在 0.05–3.0 m/s 之间")
-    if angle is not None and (
-        type(angle) not in (int, float) or not -2 * math.pi <= angle <= 2 * math.pi
-    ):
+    if angle is not None and (not _is_real_number(angle) or not -2 * math.pi <= angle <= 2 * math.pi):
         raise ValueError("目标朝向角必须在 −6.28 至 6.28 rad 之间")
     if method not in (None, "", "forward", "backward"):
         raise ValueError("行驶方向仅支持 forward 或 backward")
@@ -147,9 +134,7 @@ class AgvConfig:
 
     def __post_init__(self) -> None:
         try:
-            address = (
-                ip_address(self.host.strip()) if isinstance(self.host, str) else None
-            )
+            address = ip_address(self.host.strip()) if isinstance(self.host, str) else None
         except ValueError:
             address = None
         if address is None or address.version != 4:
@@ -184,42 +169,27 @@ def parse_agv_connection(data: dict, base: AgvConfig | None = None) -> AgvConfig
     host = data.get("host")
     if not isinstance(host, str):
         raise ValueError("请填写有效的 AGV IPv4 地址")
-    values = {
-        "host": host.strip(),
-        "status_port": data.get("status_port", fallback.status_port),
-        "control_port": data.get("control_port", fallback.control_port),
-        "navigation_port": data.get("navigation_port", fallback.navigation_port),
-        "config_port": data.get("config_port", fallback.config_port),
-        "operation_port": data.get("operation_port", fallback.operation_port),
-        "connect_timeout_ms": data.get("connect_timeout_ms", fallback.connect_timeout_ms),
-        "send_timeout_ms": data.get("send_timeout_ms", fallback.send_timeout_ms),
-        "recv_timeout_ms": data.get("recv_timeout_ms", fallback.recv_timeout_ms),
-        "stations": (
-            parse_station_list(data.get("stations"))
-            if "stations" in data
-            else fallback.stations
-        ),
-    }
-    return AgvConfig(**values)
+    return AgvConfig(
+        host=host.strip(),
+        status_port=data.get("status_port", fallback.status_port),
+        control_port=data.get("control_port", fallback.control_port),
+        navigation_port=data.get("navigation_port", fallback.navigation_port),
+        config_port=data.get("config_port", fallback.config_port),
+        operation_port=data.get("operation_port", fallback.operation_port),
+        connect_timeout_ms=data.get("connect_timeout_ms", fallback.connect_timeout_ms),
+        send_timeout_ms=data.get("send_timeout_ms", fallback.send_timeout_ms),
+        recv_timeout_ms=data.get("recv_timeout_ms", fallback.recv_timeout_ms),
+        stations=(parse_station_list(data.get("stations")) if "stations" in data else fallback.stations),
+    )
 
 
 def parse_agv_settings(data: dict, current: AgvConfig) -> AgvConfig:
     if "host" in data and str(data["host"]).strip() != current.host:
         raise ValueError("请先断开连接再修改 AGV IP")
-    for field_name in (
-        "status_port",
-        "control_port",
-        "navigation_port",
-        "config_port",
-        "operation_port",
-    ):
+    for field_name in ("status_port", "control_port", "navigation_port", "config_port", "operation_port"):
         if field_name in data and data[field_name] != getattr(current, field_name):
             raise ValueError("请先断开连接再修改 AGV 端口")
-    stations = (
-        parse_station_list(data.get("stations"))
-        if "stations" in data
-        else current.stations
-    )
+    stations = parse_station_list(data.get("stations")) if "stations" in data else current.stations
     return AgvConfig(
         host=current.host,
         status_port=current.status_port,
@@ -338,9 +308,7 @@ def _format_block(block) -> dict:
     return {
         "blocked": bool(block.blocked),
         "block_reason": reason,
-        "block_reason_text": _BLOCK_REASON_LABELS.get(reason, f"原因码 {reason}")
-        if reason >= 0
-        else "",
+        "block_reason_text": _BLOCK_REASON_LABELS.get(reason, f"原因码 {reason}") if reason >= 0 else "",
         "block_id": int(block.block_id),
         "slowed": bool(block.slowed),
         "slow_reason": int(block.slow_reason),
@@ -421,15 +389,15 @@ class AgvController:
     def _safe_disconnect(self, client) -> None:
         if client is None:
             return
-        try:
+        with suppress(Exception):
             client.disconnect()
-        except Exception:
-            pass
 
     def _read_snapshot(self, client, *, refresh_info: bool = False) -> AgvStatus:
         try:
-            if refresh_info or self._cached_info is None:
-                self._cached_info = _format_info(client.get_amr_info())
+            info = self._cached_info
+            if refresh_info or info is None:
+                info = _format_info(client.get_amr_info())
+                self._cached_info = info
             pose = _format_pose(client.get_amr_pose())
             battery = _format_battery(client.get_battery_status())
             emergency = _format_emergency(client.get_emergency_status())
@@ -446,7 +414,7 @@ class AgvController:
             raise AgvError(f"读取 AGV 状态失败：{_error_text(exc)}") from exc
 
         return AgvStatus(
-            info=dict(self._cached_info),
+            info=dict(info),
             pose=pose,
             battery=battery,
             emergency=emergency,
@@ -455,9 +423,7 @@ class AgvController:
             task=task,
             speed=speed,
             location_status=location_status,
-            location_status_text=_LOCATION_STATUS_LABELS.get(
-                location_status, f"状态码 {location_status}"
-            ),
+            location_status_text=_LOCATION_STATUS_LABELS.get(location_status, f"状态码 {location_status}"),
         )
 
     def connect(self, config: AgvConfig | None = None) -> AgvStatus:
@@ -499,9 +465,7 @@ class AgvController:
                     client.connect()
                 except Exception as exc:
                     self._safe_disconnect(client)
-                    raise AgvError(
-                        f"连接 AGV 失败（{selected.host}）：{_error_text(exc)}"
-                    ) from exc
+                    raise AgvError(f"连接 AGV 失败（{selected.host}）：{_error_text(exc)}") from exc
                 self._client = client
 
             status = self._read_snapshot(client, refresh_info=True)
@@ -577,21 +541,21 @@ class AgvController:
 
     def navigate(
         self,
-        target_ids: list[str] | tuple[str, ...],
+        target_ids: object,
         *,
-        source_id: str | None = None,
-        max_speed: float | None = None,
-        angle: float | None = None,
-        method: str | None = None,
+        source_id: object = None,
+        max_speed: object = None,
+        angle: object = None,
+        method: object = None,
     ) -> dict:
         targets = parse_target_stations(list(target_ids) if isinstance(target_ids, tuple) else target_ids)
         cleaned_source: str | None = None
         if source_id is not None and source_id != "":
             cleaned_source = _validate_station_name(source_id, "起始站点 ID")
         validate_navigation_options(max_speed, angle, method)
-        max_speed = float(max_speed) if max_speed is not None else None
-        angle = float(angle) if angle is not None else None
-        method = method or None
+        checked_max_speed = float(max_speed) if _is_real_number(max_speed) else None
+        checked_angle = float(angle) if _is_real_number(angle) else None
+        checked_method = method if isinstance(method, str) and method else None
 
         if not self._lock.acquire(blocking=False):
             raise AgvRejected("已有 AGV 操作进行中")
@@ -618,9 +582,7 @@ class AgvController:
                 detail = block["block_reason_text"] or "未知原因"
                 warnings.append(f"车辆当前处于避障受阻状态（{detail}）")
 
-            effective_source = (
-                cleaned_source or pose["current_station"] or "SELF_POSITION"
-            )
+            effective_source = cleaned_source or pose["current_station"] or "SELF_POSITION"
             stamp = time.time_ns()
             commands = []
             task_ids: list[str] = []
@@ -633,9 +595,9 @@ class AgvController:
                         current_source,
                         target,
                         task_id,
-                        max_speed=max_speed,
-                        angle=angle if index == len(targets) - 1 else None,
-                        method=method,
+                        max_speed=checked_max_speed,
+                        angle=checked_angle if index == len(targets) - 1 else None,
+                        method=checked_method,
                     )
                 )
                 current_source = target
@@ -649,19 +611,13 @@ class AgvController:
                     accepted = bool(client.execute_specified_path_navigation(commands))
             except Exception as exc:
                 if self._is_robot_rejection(exc):
-                    raise AgvRejected(
-                        f"AGV 拒绝站点导航请求：{_error_text(exc)}"
-                    ) from exc
+                    raise AgvRejected(f"AGV 拒绝站点导航请求：{_error_text(exc)}") from exc
                 self._safe_disconnect(client)
                 self._client = None
-                raise AgvDispatchUnknown(
-                    f"发送 AGV 站点导航指令失败：{_error_text(exc)}"
-                ) from exc
+                raise AgvDispatchUnknown(f"发送 AGV 站点导航指令失败：{_error_text(exc)}") from exc
 
             if not accepted:
-                raise AgvRejected(
-                    "AGV 拒绝了站点导航指令，请核对站点 ID 与当前地图路径"
-                )
+                raise AgvRejected("AGV 拒绝了站点导航指令，请核对站点 ID 与当前地图路径")
 
             status_dict: dict | None = None
             try:
@@ -669,11 +625,7 @@ class AgvController:
             except AgvError as exc:
                 warnings.append(f"指令已下发，但后续状态读取失败：{_error_text(exc)}")
             route_text = " → ".join((effective_source, *targets))
-            api_label = (
-                "API 3051 固定路径导航"
-                if mode == "fixed_path"
-                else "API 3066 指定路径导航"
-            )
+            api_label = "API 3051 固定路径导航" if mode == "fixed_path" else "API 3066 指定路径导航"
             return {
                 "ok": True,
                 "outcome": "dispatched",
@@ -689,7 +641,7 @@ class AgvController:
         finally:
             self._lock.release()
 
-    def control_navigation(self, action: str) -> dict:
+    def control_navigation(self, action: object) -> dict:
         actions = {
             "pause": ("暂停导航", lambda c: c.pause_navigation()),
             "resume": ("恢复导航", lambda c: c.resume_navigation()),
@@ -717,10 +669,8 @@ class AgvController:
             if not accepted:
                 raise AgvRejected(f"AGV 拒绝了{label}指令")
             status_dict: dict | None = None
-            try:
+            with suppress(AgvError):
                 status_dict = asdict(self._read_snapshot(client, refresh_info=False))
-            except AgvError:
-                pass
             return {
                 "ok": True,
                 "outcome": "completed",

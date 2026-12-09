@@ -2,6 +2,8 @@
 .api-link { color: #d7e7ed; font-size: .875rem; }
 .device-grid, .task-grid { display: grid; gap: 14px; margin-top: 14px; }
 .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.preview-card { grid-column: 1 / -1; }
+.preview-card .button { margin-top: 8px; display: inline-flex; align-items: center; text-decoration: none; }
 .device-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .device-title .button { min-height: 34px; }
 .device-card p { margin-top: 7px; }
@@ -12,6 +14,11 @@
 .device-feedback[data-state="unknown"] { color: var(--muted); }
 .device-note, .task-note { color: var(--muted); font-size: .875rem; line-height: 1.5; }
 .device-note:empty { display: none; }
+.robot-controls { display: grid; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.robot-controls p { margin-top: 0; }
+.robot-speed-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.robot-speed-row input { width: 108px; }
+.robot-controls .stop-button:enabled { color: var(--danger); }
 .task-card { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
 .task-card .confirmation { margin-top: auto; padding-top: 4px; }
 .task-card .start-button { align-self: flex-start; }

@@ -1,9 +1,9 @@
 import json
+import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-import unittest
 from unittest.mock import patch
 
 from mddriver.agv import (
@@ -348,6 +348,7 @@ class AgvWebTests(unittest.TestCase):
         self.assertEqual(code, 200, connected)
         rev = connected["config"]["connection_id"]
         controller = self.server.agv_connection.controller
+        assert controller is not None
         client = controller._client
 
         # Reject IP or port edits via /api/agv/settings
@@ -369,6 +370,8 @@ class AgvWebTests(unittest.TestCase):
         )
         self.assertEqual(code, 200, updated)
         self.assertEqual(updated["config"]["stations"], ["LM10", "LM20", "AP5"])
-        self.assertIs(self.server.agv_connection.controller, controller)
-        self.assertIs(self.server.agv_connection.controller._client, client)
+        current = self.server.agv_connection.controller
+        self.assertIs(current, controller)
+        assert current is not None
+        self.assertIs(current._client, client)
         self.assertTrue(updated["config"]["session_connected"])

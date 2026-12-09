@@ -32,7 +32,7 @@ class InputIntegerBaseTests(unittest.TestCase):
 
     def test_last_route_index_maps_to_int_in_15(self):
         config = parse_robot_connection(
-            dict(host="127.0.0.1", port=502, unit_id=1, plan_id=1, route_index=15)
+            {"host": "127.0.0.1", "port": 502, "unit_id": 1, "plan_id": 1, "route_index": 15}
         )
         self.assertEqual((config.input_int_base, config.route_address), (20, 50))
 
@@ -175,7 +175,7 @@ class ConnectionTests(unittest.TestCase):
         code, manual = self.request("/api/status?include_plan_id=0")
         self.assertEqual(code, 200, manual)
         self.assertFalse(manual["status"]["safety_ok"])
-        self.assertEqual(self.robot.model.reads, reads + [(3, 202, 18)])
+        self.assertEqual(self.robot.model.reads, [*reads, (3, 202, 18)])
         self.assertEqual(self.robot.model.write_log, [])
 
     def test_poll_skips_busy_controller_and_honors_communication_error_backoff(self):

@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from mddriver.agv import AgvConfig, AgvController, sdk_available
-from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, RobotConfig
+from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, Inputs, RobotConfig
 from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
 from mddriver.web import RequestHandler, WebServer
@@ -19,11 +19,12 @@ from tests.seer_peer import SeerSimulator
 class WorkflowApiTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("mddriver.modbus.sleep"))
+        inputs = Inputs(pause=5, stop=1)
         self.robot = self.enterContext(FlexivSimulator(
-            route_index=2, run_seconds=0.4, plans_without_route=(1, 2),
+            route_index=2, run_seconds=0.4, inputs=inputs, plans_without_route=(1, 2),
         ))
         self.vehicle = self.enterContext(SeerSimulator())
-        config = RobotConfig(port=self.robot.port, route_index=2, exclusive_control_word=True)
+        config = RobotConfig(port=self.robot.port, route_index=2, inputs=inputs, exclusive_control_word=True)
         agv_config = AgvConfig(host="127.0.0.1", **self.vehicle.ports)
         self.server = self.enterContext(WebServer(
             0, RobotController(config), allow_start=True,
@@ -103,6 +104,114 @@ class WorkflowApiTests(unittest.TestCase):
         code, body = self.request("/api/tasks")
         self.assertEqual(code, 200, body)
         return body
+
+    def robot_control(self, action, **fields):
+        return self.request("/api/robot/control", {
+            "action": action, "connection_id": self.robot_revision, "confirmed": True, **fields,
+        })
+
+    def test_robot_pause_keeps_queued_task_active_and_stop_cancels_it(self):
+        model = self.robot.model
+        model.run_seconds = 60
+        first = self.enqueue("program", program_id=8, int2=1)
+        waiting = self.enqueue("program", program_id=9, int2=1)
+        self.wait_for_queue(lambda view: view["active"] and "等待完成反馈" in view["active"]["message"])
+        code, result = self.robot_control("set_speed", speed=35)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["outcome"], "acknowledged")
+        self.assertEqual(model.holding_writes[22], (35, 0))
+        control_word = model.control_word
+
+        code, result = self.robot_control("pause")
+        self.assertEqual(code, 200, result)
+        self.assertTrue(result["status"]["paused"])
+        self.assertFalse(result["status"]["running"])
+        self.wait_for_queue(lambda view: view["active"] and "已暂停" in view["active"]["message"])
+        self.assertEqual(self.queue_snapshot()["active"]["id"], first)
+        self.assertEqual(model.control_word, control_word)
+        self.assertEqual(self.robot_control("clear_errors")[0], 409)
+
+        code, result = self.robot_control("stop")
+        self.assertEqual(code, 200, result)
+        self.assertFalse(result["status"]["paused"])
+        view = self.wait_for_queue(lambda view: view["active"] is None)
+        self.assertTrue(view["paused"])
+        self.assertEqual([task["id"] for task in view["pending"]], [waiting])
+        self.assertEqual((view["history"][0]["id"], view["history"][0]["state"]), (first, "cancelled"))
+        self.assertEqual([words[0] for addr, words in model.writes if addr == 20], [8])
+        self.assertEqual([item for item in model.write_log if item[0] == 0x05], [
+            (5, 69, (0,)), (5, 69, (1,)), (5, 69, (0,)),
+            (5, 65, (0,)), (5, 65, (1,)), (5, 65, (0,)),
+        ])
+
+    def test_robot_clear_errors_verifies_fault_feedback_and_validates_requests(self):
+        model = self.robot.model
+        self.assertEqual(self.robot_control("stop")[0], 409)
+        self.assertEqual(self.robot_control("pause")[0], 409)
+        self.assertEqual(self.robot_control("clear_errors", confirmed=False)[0], 400)
+        self.assertEqual(self.robot_control("clear_errors", connection_id=self.robot_revision + 1)[0], 409)
+        for invalid in (0, 101, True, 1.5, "25"):
+            self.assertEqual(self.robot_control("set_speed", speed=invalid)[0], 400)
+        self.assertEqual(model.write_log, [])
+        model.error = True
+        code, result = self.robot_control("clear_errors")
+        self.assertEqual(code, 200, result)
+        self.assertFalse(result["status"]["fault"])
+        self.assertEqual(model.write_log, [(5, 70, (0,)), (5, 70, (1,)), (5, 70, (0,))])
+
+    def test_robot_resume_continues_the_same_task_without_starting_a_new_one(self):
+        self.assertEqual(self.robot_control("resume")[0], 409)
+        model = self.robot.model
+        model.run_seconds = 60
+        first = self.enqueue("program", program_id=8, int2=1)
+        waiting = self.enqueue("program", program_id=9, int2=1)
+        self.wait_for_queue(lambda view: view["active"] and "等待完成反馈" in view["active"]["message"])
+        self.assertEqual(self.robot_control("pause")[0], 200)
+        self.wait_for_queue(lambda view: view["active"] and "已暂停" in view["active"]["message"])
+        self.assertEqual(self.request("/api/tasks/pause", {})[0], 200)
+
+        previous_writes = list(model.write_log)
+        code, result = self.robot_control("resume")
+        self.assertEqual(code, 200, result)
+        self.assertTrue(result["status"]["running"])
+        self.assertFalse(result["status"]["paused"])
+        self.assertEqual(model.write_log[len(previous_writes):], [(5, 64, (0,)), (5, 64, (1,)), (5, 64, (0,))])
+        self.assertEqual(self.robot_control("resume")[0], 409)
+        view = self.queue_snapshot()
+        self.assertEqual(view["active"]["id"], first)
+        self.assertTrue(view["paused"])
+
+        with model._lock:
+            model._running_until = monotonic() - 1
+        view = self.wait_for_queue(lambda view: view["active"] is None)
+        self.assertEqual((view["history"][0]["id"], view["history"][0]["state"]), (first, "completed"))
+        self.assertEqual([task["id"] for task in view["pending"]], [waiting])
+
+    def test_robot_resume_rejects_agv_motion_and_changes_in_station(self):
+        model = self.robot.model
+        model.run_seconds = 60
+        self.enqueue("program", program_id=8, int2=1)
+        self.wait_for_queue(lambda view: view["active"] and "等待完成反馈" in view["active"]["message"])
+        self.assertEqual(self.robot_control("pause")[0], 200)
+        previous_writes = list(model.write_log)
+        with self.vehicle.model._lock:
+            self.vehicle.model.is_stop = False
+            self.vehicle.model.task_status = 2
+        self.assertEqual(self.robot_control("resume")[0], 409)
+        self.arrive("LM4")
+        self.assertEqual(self.robot_control("resume")[0], 409)
+        self.assertEqual(model.write_log, previous_writes)
+        self.assertTrue(model.paused)
+
+    def test_stop_during_idle_prevents_agv_dispatch(self):
+        self.robot.model.run_seconds = 60
+        home = self.enqueue("home")
+        self.wait_for_queue(lambda view: view["active"] and "等待机械臂 IDLE 完成" in view["active"]["message"])
+        code, result = self.robot_control("stop")
+        self.assertEqual(code, 200, result)
+        view = self.wait_for_queue(lambda view: view["active"] is None)
+        self.assertEqual((view["history"][0]["id"], view["history"][0]["state"]), (home, "cancelled"))
+        self.assertFalse(any(code in (3051, 3066) for code, _ in self.vehicle.model.commands))
 
     def recover(self, order, **overrides):
         return self.request("/api/tasks/recover", {
@@ -502,7 +611,9 @@ class WorkflowApiTests(unittest.TestCase):
         catalog = self.request("/api/programs")[1]
         programs = catalog["programs"]
         plates = self.request("/api/plates")[1]["plates"]
-        self.assertEqual([program["program_id"] for program in programs], list(range(1, 12)))
+        self.assertEqual([program["program_id"] for program in programs], list(range(1, 13)))
+        self.assertEqual(programs[11]["int3_options"], [[1, "开关机拍照"], [2, "stage 放入检测拍照"]])
+        self.assertEqual(programs[11]["int3_default"], 1)
         self.assertEqual(catalog["home"], {"kind": "home", "name": "回 Home", "station": "LM6"})
         self.assertEqual(programs[1]["station"], "LM1")
         self.assertEqual(programs[1]["int2_options"], [[0, "关机"], [1, "开机"]])

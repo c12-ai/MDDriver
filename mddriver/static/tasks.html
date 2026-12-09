@@ -29,12 +29,35 @@
         <p id="robot-endpoint" class="endpoint">读取地址中</p>
         <p id="robot-state" class="device-feedback">读取状态中</p>
         <p id="robot-note" class="device-note"></p>
+        <form id="robot-control-form" class="robot-controls" aria-label="机械臂控制" aria-describedby="robot-control-hint">
+          <div class="queue-actions">
+            <button id="robot-pause" class="button refresh-button" type="button" disabled>暂停程序</button>
+            <button id="robot-resume" class="button refresh-button" type="button" disabled>继续程序</button>
+            <button id="robot-stop" class="button refresh-button stop-button" type="button" disabled>停止程序</button>
+            <button id="robot-clear-errors" class="button refresh-button" type="button" disabled>清除错误</button>
+          </div>
+          <div class="robot-speed-row">
+            <div class="field">
+              <label for="robot-speed">速度倍率（%）</label>
+              <input id="robot-speed" type="number" min="1" max="100" step="1" placeholder="1–100" required disabled>
+            </div>
+            <button id="robot-set-speed" class="button refresh-button" type="submit" disabled>设置速度</button>
+          </div>
+          <p id="robot-control-hint" class="device-note" role="status">正在读取机械臂状态。</p>
+          <p id="robot-control-result" class="connection-message" role="status" hidden></p>
+        </form>
       </article>
       <article class="card device-card">
         <div class="device-title"><h2>AGV</h2><button id="agv-connect" class="button refresh-button" type="button" disabled>连接</button></div>
         <p id="agv-endpoint" class="endpoint">读取地址中</p>
         <p id="agv-state" class="device-feedback">读取状态中</p>
         <p id="agv-note" class="device-note"></p>
+      </article>
+      <article class="card device-card preview-card">
+        <div class="device-title"><h2>人工视频预览</h2><button id="preview-toggle" class="button refresh-button" type="button" disabled>开启预览</button></div>
+        <p id="preview-state" class="device-feedback">读取状态中</p>
+        <p id="preview-note" class="device-note">默认关闭，不占用带宽。关闭后模型使用的拍照和视频接口不受影响。</p>
+        <a id="preview-open" class="button refresh-button" href="/preview" target="_blank" rel="noopener" hidden>打开视频画面</a>
       </article>
     </section>
 
@@ -53,7 +76,12 @@
           <label for="power-action">电源操作</label>
           <select id="power-action" disabled></select>
         </div>
+        <div id="int3-field" class="field" hidden>
+          <label for="program-int3">检测类型</label>
+          <select id="program-int3" disabled><option value="">选择检测类型</option></select>
+        </div>
         <p id="program-station" class="task-note">选择任务后显示所需工位。</p>
+        <label id="calibration-field" class="confirmation" hidden><input id="program-force-calibration" type="checkbox" disabled><span>强制启用力控标定（BitIn12，即使已在当前工位标定过）</span></label>
         <label class="confirmation"><input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled><span id="program-confirm-text">我已确认现场允许执行此任务</span></label>
         <p id="program-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
         <button id="program-submit" class="button start-button" type="submit" disabled>任务加入队列</button>

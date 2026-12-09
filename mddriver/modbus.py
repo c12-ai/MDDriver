@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from socket import SHUT_RDWR
 from struct import error as StructError
@@ -149,7 +149,7 @@ class ModbusClient:
                 raise ModbusError("写入响应的寄存器起始地址或数量不匹配")
 
     @contextmanager
-    def _request(self, function: int, address: int, count: int) -> Iterator[None]:
+    def _request(self, function: int, address: int, count: int) -> Generator[None, None, None]:
         try:
             if not self._client.connected:
                 raise ModbusError("Modbus TCP 连接未打开")
