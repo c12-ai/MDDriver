@@ -19,7 +19,7 @@ from .vision import VisionExecution
 from .workflow import ProgramStopped, WorkflowUnknown
 
 if TYPE_CHECKING:
-    from .web import WebServer
+    from .web import MDDriverRuntime
 
 LOG = logging.getLogger(__name__)
 MAX_TASKS = 100
@@ -34,7 +34,7 @@ class WaitForDevices(Exception):
     """The task can safely remain queued because execution has not started."""
 
 
-def _equipment(server: WebServer) -> tuple:
+def _equipment(server: MDDriverRuntime) -> tuple:
     robot = server.connection.controller
     agv = server.agv_connection.controller
     if robot is None or agv is None:
@@ -173,7 +173,7 @@ class QueuedTask:
 
 
 class QueueExecution(VisionExecution):
-    def __init__(self, server: WebServer, progress: Callable[[str], None], stop: Event):
+    def __init__(self, server: MDDriverRuntime, progress: Callable[[str], None], stop: Event):
         self.server = server
         self._progress_callback = progress
         self._stop = stop
@@ -207,7 +207,9 @@ class QueueExecution(VisionExecution):
             if task.kind == "program":
                 program_id = params["program_id"]
                 result = self._execute_program(
-                    program_id, params["int2"], params.get("int3"),
+                    program_id,
+                    params["int2"],
+                    params.get("int3"),
                     force_calibration=bool(params.get("force_calibration", False)),
                 )
                 if result["outcome"] == "unknown":
@@ -227,7 +229,7 @@ class QueueExecution(VisionExecution):
 
 
 class TaskQueue:
-    def __init__(self, server: WebServer):
+    def __init__(self, server: MDDriverRuntime):
         self._server = server
         self._condition = Condition()
         self._stop = Event()
@@ -285,13 +287,17 @@ class TaskQueue:
             task = QueuedTask(uuid4().hex, kind, parameters, equipment, request_id)
             self._pending.append(task)
             if kind == "vision":
-                self._server.vision.register(task.id, parameters)
+                vision = self._server.vision
+                assert vision is not None
+                vision.register(task.id, parameters)
             self._condition.notify()
-            return task
+        self._notify()
+        return task
 
     def reorder(self, ids: object, expected_order: object) -> None:
         if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
             raise ValueError("task_ids 必须是等待中任务 ID 的列表")
+        task_ids = [item for item in ids if isinstance(item, str)]
         if not isinstance(expected_order, list) or not all(isinstance(item, str) for item in expected_order):
             raise ValueError("expected_order 必须是刷新时的等待任务 ID 列表")
         if len(ids) != len(set(ids)):
@@ -300,7 +306,8 @@ class TaskQueue:
             pending = {task.id: task for task in self._pending}
             if expected_order != list(pending) or set(ids) != pending.keys():
                 raise QueueConflict("等待队列已变化，请刷新后重新调整")
-            self._pending = [pending[task_id] for task_id in ids]
+            self._pending = [pending[task_id] for task_id in task_ids]
+        self._notify()
 
     def cancel(self, task_id: object) -> None:
         if not isinstance(task_id, str):
@@ -311,20 +318,24 @@ class TaskQueue:
                     self._pending.pop(index)
                     self._history.append(replace(task, state="cancelled", message="已取消等待任务"))
                     self._finish_vision(task, "cancelled", "已取消等待任务")
-                    return
-            raise QueueConflict("只可取消正在等待的任务")
+                    break
+            else:
+                raise QueueConflict("只可取消正在等待的任务")
+        self._notify()
 
     def pause(self) -> None:
         with self._condition:
             self._paused = True
             if self._pause_reason is None:
                 self._pause_reason = "已暂停调度"
+        self._notify()
 
     def resume(self) -> None:
         with self._condition:
             self._paused = False
             self._pause_reason = None
             self._condition.notify()
+        self._notify()
 
     def recover(self, expected_order: list[str]) -> int:
         with self._condition:
@@ -341,7 +352,11 @@ class TaskQueue:
             self._pending.clear()
             self._paused = False
             self._pause_reason = None
-            return count
+        self._notify()
+        return count
+
+    def _notify(self) -> None:
+        self._server.publish_queue()
 
     def _finish_vision(self, task: QueuedTask, state: str, message: str) -> None:
         if task.kind == "vision" and self._server.vision is not None:
@@ -357,6 +372,7 @@ class TaskQueue:
         with self._condition:
             assert self._active is not None
             self._active = replace(self._active, message=message)
+        self._notify()
 
     def _work(self) -> None:
         while True:
@@ -366,6 +382,7 @@ class TaskQueue:
                     return
                 task = replace(self._pending.pop(0), state="running", message="正在检查设备状态")
                 self._active = task
+            self._notify()
             try:
                 message = self._runner.execute(task)
                 state = "completed"
@@ -390,3 +407,4 @@ class TaskQueue:
                 self._active = None
                 if state != "completed":
                     self._paused, self._pause_reason = True, message
+            self._notify()

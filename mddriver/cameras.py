@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from threading import Condition, Event, RLock, Thread, current_thread
 from time import monotonic, time
-from typing import Any
+from typing import Any, Protocol
 
 LOG = logging.getLogger(__name__)
 ORBBEC_VENDOR_ID = "2bc5"
@@ -88,6 +88,38 @@ class Frame:
     bgr: Any
     hud: str
     fps: float
+    clean_jpeg: bytes | None = None
+
+
+class CameraHubProtocol(Protocol):
+    """What the service needs from a camera hub (CameraHub, or a test double)."""
+
+    def resolve(self, ident: str) -> str | None: ...
+    def name_of(self, ident: str) -> str: ...
+    def list_cameras(self) -> list[dict[str, Any]]: ...
+    def rescan(self) -> list[dict[str, Any]]: ...
+    def online_count(self) -> int: ...
+    def set_mode(self, ident: str, kind: str, width: int, height: int, fps: int) -> dict[str, Any]: ...
+    def set_alias(self, ident: str, name: str) -> dict[str, Any]: ...
+    def capture_photo(
+        self, ident: str, kind: str = "rgb", *, clean: bool = True, timeout: float = 8.0
+    ) -> tuple[bytes, int]: ...
+    def stream_frames(
+        self, ident: str, kind: str = "rgb", *, clean: bool = True, should_stop: Callable[[], bool] = ...
+    ) -> Iterator[tuple[int, bytes]]: ...
+    def begin_watch(self, pre_roll_sec: float = 0.5, kind: str = "rgb") -> None: ...
+    def end_watch(self) -> None: ...
+    def capture_burst_zip(
+        self,
+        ident: str,
+        kind: str = "rgb",
+        *,
+        duration_sec: float = 2.5,
+        pre_roll_sec: float = 0.5,
+        max_frames: int = 120,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[bytes, bytes, dict[str, Any]]: ...
+    def close(self) -> None: ...
 
 
 # --------------------------------------------------------------------------- discovery
@@ -311,7 +343,7 @@ def _encode_jpeg(bgr: Any, quality: int) -> bytes | None:
 def encode_frame(frame: Frame, clean: bool) -> bytes:
     """JPEG for one frame: the clean image, or a copy with the status overlay for human viewers."""
     if clean:
-        jpeg = _encode_jpeg(frame.bgr, CLEAN_JPEG_QUALITY)
+        jpeg = frame.clean_jpeg if frame.clean_jpeg is not None else _encode_jpeg(frame.bgr, CLEAN_JPEG_QUALITY)
     else:
         jpeg = _encode_jpeg(_draw_overlay(frame.bgr.copy(), f"{frame.hud} | {frame.fps:.1f} fps"), JPEG_QUALITY)
     if jpeg is None:
@@ -494,7 +526,7 @@ class StreamWorker:
             if event.is_set():
                 return
             self._seq += 1
-            frame = Frame(self._seq, ts_ms, bgr, hud, fps)
+            frame = Frame(self._seq, ts_ms, bgr, hud, fps, ring_jpeg)
             self._latest = frame
             if ring_jpeg is not None and self._ring is not None:
                 self._ring.append((frame.seq, ts_ms, ring_jpeg, bgr.shape[1], bgr.shape[0]))
@@ -633,6 +665,7 @@ class CameraHub:
         self._discovered: dict[str, CameraInfo] = {}
         self._workers: dict[tuple[str, str], StreamWorker] = {}
         self._watching = 0
+        self._watch_pre_roll = 0.0
         self._watched: list[StreamWorker] = []
         self.rescan()
 
@@ -707,7 +740,7 @@ class CameraHub:
         with self._lock:
             changed = False
             for cam in discovered:
-                entry = self._entry(cam.serial)
+                entry: dict[str, Any] | None = self._entry(cam.serial)
                 if entry is None:
                     entry = {"serial": cam.serial, "name": cam.serial, "streams": {}}
                     self._config["cameras"].append(entry)
@@ -836,7 +869,12 @@ class CameraHub:
         with self._lock:
             self._watching += 1
             if self._watching > 1:
+                if pre_roll_sec > self._watch_pre_roll:  # nested watches keep the longest pre-roll
+                    self._watch_pre_roll = pre_roll_sec
+                    for worker in self._watched:
+                        worker.set_ring(pre_roll_sec)
                 return
+            self._watch_pre_roll = pre_roll_sec
             self._watched = [w for (_, k), w in self._workers.items() if k == kind]
         for worker in self._watched:
             worker.set_ring(pre_roll_sec)
@@ -850,6 +888,7 @@ class CameraHub:
             if self._watching > 0:
                 return
             watched, self._watched = self._watched, []
+            self._watch_pre_roll = 0.0
         for worker in watched:
             worker.set_ring(0)
             worker.release_client()
@@ -889,7 +928,7 @@ class CameraHub:
                         break
                     continue
                 last_seq = frame.seq
-                jpeg = _encode_jpeg(frame.bgr, CLEAN_JPEG_QUALITY)
+                jpeg = frame.clean_jpeg if frame.clean_jpeg is not None else _encode_jpeg(frame.bgr, CLEAN_JPEG_QUALITY)
                 if jpeg is not None:
                     frames.append((frame.seq, frame.ts_ms, jpeg, frame.bgr.shape[1], frame.bgr.shape[0]))
             if not frames:
@@ -930,7 +969,7 @@ class CameraHub:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             for entry, (_, _, jpeg, _, _) in zip(entries, frames, strict=True):
-                archive.writestr(entry["file"], jpeg)
+                archive.writestr(str(entry["file"]), jpeg)
         return buffer.getvalue(), representative_frame[2], manifest
 
     def close(self) -> None:
@@ -947,11 +986,16 @@ class PreviewGate:
     """Switch for the human-viewing streams. Closing it ends every open preview stream; it never
     affects the model API."""
 
-    def __init__(self, enabled: bool = False) -> None:
+    def __init__(self, enabled: bool = False, on_change: Callable[[], None] | None = None) -> None:
         self._lock = RLock()
         self._enabled = enabled
         self._epoch = 0
         self._viewers = 0
+        self.on_change = on_change
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
 
     @property
     def enabled(self) -> bool:
@@ -966,6 +1010,7 @@ class PreviewGate:
             if self._enabled and not enabled:
                 self._epoch += 1  # open streams notice the new epoch and end
             self._enabled = enabled
+        self._changed()
 
     def open_viewer(self) -> tuple[int, Callable[[], bool]]:
         """Register a viewer; returns (token, should_stop). Raises CameraError while closed."""
@@ -974,13 +1019,15 @@ class PreviewGate:
                 raise CameraError(HTTPStatus.SERVICE_UNAVAILABLE, "人工视频预览已关闭，请在 /tasks 开启")
             self._viewers += 1
             epoch = self._epoch
+        self._changed()
         return epoch, lambda: not self._enabled or epoch != self._epoch
 
     def close_viewer(self) -> None:
         with self._lock:
             self._viewers = max(0, self._viewers - 1)
+        self._changed()
 
-    def state(self, hub: CameraHub | None) -> dict[str, Any]:
+    def state(self, hub: CameraHubProtocol | None) -> dict[str, Any]:
         return {
             "enabled": self._enabled,
             "viewers": self._viewers,

@@ -4,7 +4,7 @@ import tomllib
 from dataclasses import asdict, dataclass, fields
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 CONTROL_ADDRESS = 4
 INPUT_BIT_COIL_BASE = 64
@@ -163,7 +163,7 @@ class WriteItem:
         return f"BitIn{index}"
 
 
-def io_index_to_address(value_type: str, index: int) -> int:
+def io_index_to_address(value_type: str, index: object) -> int:
     if value_type == "int":
         if not _int_between(index, 0, INPUT_INT_COUNT - 1):
             raise ValueError(f"int 编号（IntIn）必须填写 0–{INPUT_INT_COUNT - 1} 的整数")
@@ -182,6 +182,7 @@ def io_index_to_address(value_type: str, index: int) -> int:
 def parse_write_item(data: object) -> WriteItem:
     if not isinstance(data, dict):
         raise ValueError("写入项必须是对象")
+    data = cast(dict[str, object], data)
     value_type = data.get("type")
     if not isinstance(value_type, str) or value_type not in ("int", "bool", "float"):
         raise ValueError("数据类型仅支持 int、bool 或 float")

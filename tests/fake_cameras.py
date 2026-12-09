@@ -121,7 +121,7 @@ class FakeCameraHub:
         with zipfile.ZipFile(buffer, "w") as archive:
             archive.writestr("manifest.json", json.dumps(manifest))
             for entry, (_, jpeg) in zip(manifest["frames"], frames, strict=True):
-                archive.writestr(entry["file"], jpeg)
+                archive.writestr(str(entry["file"]), jpeg)
         return buffer.getvalue(), frames[0][1], manifest
 
     def close(self) -> None:

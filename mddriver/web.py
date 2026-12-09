@@ -1,15 +1,15 @@
-import json
 import logging
+import socket
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from secrets import randbits
 from threading import Event, Lock, Thread
 from time import monotonic, time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from .agv import (
     AgvConfig,
@@ -24,7 +24,7 @@ from .agv import (
     sdk_available,
     validate_navigation_options,
 )
-from .cameras import CameraHub, PreviewGate
+from .cameras import CameraHubProtocol, PreviewGate
 from .config import (
     OUTPUT_INT_BASE,
     STATUS_REGISTER_COUNT,
@@ -35,6 +35,7 @@ from .config import (
     parse_route_items,
     parse_write_item,
 )
+from .events import EventBus
 from .execution import WorkflowExecution
 from .modbus import ModbusError
 from .programs import HOME_STATION, PLATES, PROGRAMS
@@ -217,10 +218,11 @@ class AgvConnection:
         }
 
 
-class WebServer(ThreadingHTTPServer):
+class MDDriverRuntime:
+    """Device state shared by every request of one process: robot, AGV, cameras, workflow and task queue."""
+
     def __init__(
         self,
-        port: int,
         controller: RobotController | None = None,
         *,
         allow_start: bool = False,
@@ -230,23 +232,29 @@ class WebServer(ThreadingHTTPServer):
         managed: bool = False,
         listen: str = "127.0.0.1",
         lan_network: IPv4Network | None = None,
-        camera_hub: CameraHub | None = None,
+        camera_hub: CameraHubProtocol | None = None,
         preview_gate: PreviewGate | None = None,
     ):
         if lan_network is not None and (not managed or IPv4Address(listen) not in lan_network):
             raise ValueError("局域网监听需要启用流程联锁，且监听地址须属于指定网段")
         if lan_network is None and not (listen == "127.0.0.1" or (managed and listen == "0.0.0.0")):
             raise ValueError("指定局域网地址时须配置访问网段，全部接口监听须启用流程 API")
+        self.listen = listen
+        self.managed = managed
         self.lan_network = lan_network
         self.camera_hub = camera_hub
+        self.events = EventBus()
+        self.shutdown_event = Event()
         self.preview_gate = preview_gate or PreviewGate()
-        self.vision = VisionCoordinator() if managed else None
+        self.preview_gate.on_change = self.publish_preview
+        self.vision = VisionCoordinator(self._publish_vision) if managed else None
         self.workflow = Workflow() if managed else None
         self.workflow_command = Lock()
-        self.task_report: TaskReport | None = None
+        self._task_report: TaskReport | None = None
         self.task_queue: TaskQueue | None = None
         self._stop_robot_keepalive = Event()
         self._robot_keepalive_thread: Thread | None = None
+        self._closed = False
         self.connection = Connection(randbits(48), controller, allow_start)
         self.can_configure = can_configure
         self.operation = Lock()
@@ -258,7 +266,6 @@ class WebServer(ThreadingHTTPServer):
         self.agv_operation = Lock()
         self.agv_poll_in_progress = Event()
         self.agv_command_pending = Lock()
-        super().__init__((listen, port), RequestHandler)
         if managed:
             self.task_queue = TaskQueue(self)
             self._robot_keepalive_thread = Thread(
@@ -266,36 +273,175 @@ class WebServer(ThreadingHTTPServer):
             )
             self._robot_keepalive_thread.start()
 
+    # ---- request checks shared by the HTTP layer
+    def allowed_host(self, client_ip: str, hosts: list[str], local_ip: str, port: int) -> str | None:
+        suffix = "" if port == 80 else f":{port}"
+        listen = self.listen
+        network = self.lan_network
+        if network is not None:
+            try:
+                if IPv4Address(client_ip) not in network:
+                    return None
+            except ValueError:
+                return None
+        if listen == "0.0.0.0":
+            listen = local_ip
+        allowed = (f"{listen}{suffix}",)
+        if network is None and listen == "127.0.0.1":
+            allowed += (f"localhost{suffix}",)
+        if len(hosts) == 1 and hosts[0] in allowed:
+            return hosts[0]
+        return None
+
+    def client_allowed(self, client_ip: str) -> bool:
+        network = self.lan_network
+        if network is None:
+            return True
+        try:
+            return IPv4Address(client_ip) in network
+        except ValueError:
+            return False
+
+    def robot_error_payload(self, message: str, *, outcome: str = "rejected") -> dict:
+        connection = self.connection
+        return {
+            "ok": False,
+            "message": message,
+            "outcome": outcome,
+            "steps": [],
+            "connection_id": connection.id,
+            "session_connected": connection.session_connected,
+        }
+
+    # ---- task report (published to event streams whenever it changes)
+    @property
+    def task_report(self) -> "TaskReport | None":
+        return self._task_report
+
+    @task_report.setter
+    def task_report(self, report: "TaskReport | None") -> None:
+        self._task_report = report
+        self.publish_task_report()
+
+    # ---- event publishing
+    def publish_queue(self) -> None:
+        queue = self.task_queue
+        if queue is not None:
+            self.events.publish("queue", queue.view())
+
+    def publish_preview(self) -> None:
+        self.events.publish("preview", {"ok": True, **self.preview_gate.state(self.camera_hub)})
+
+    def publish_robot(self) -> None:
+        self.events.publish("robot", self.robot_push())
+
+    def publish_agv(self) -> None:
+        self.events.publish("agv", self.agv_push())
+
+    def publish_task_report(self) -> None:
+        report = self._task_report
+        self.events.publish("task_report", {"task": asdict(report) if report is not None else None})
+
+    def _publish_vision(self, view: dict) -> None:
+        self.events.publish("vision_task", view)
+
+    def robot_push(self) -> dict:
+        connection = self.connection
+        config = connection.settings(can_configure=self.can_configure)
+        if self.workflow is not None:
+            config.update(manual_write_allowed=False, program_api=True)
+        feedback = connection.feedback
+        status = feedback.for_request(True) if connection.session_connected else None
+        sample = None
+        if status is not None:
+            sample = {
+                "ok": True,
+                "connection_id": connection.id,
+                "session_connected": connection.session_connected,
+                "status": status,
+                "sampled_at": feedback.sampled_at,
+            }
+        return {"config": config, "sample": sample, "error": feedback.error}
+
+    def agv_push(self) -> dict:
+        connection = self.agv_connection
+        feedback = connection.feedback
+        status = feedback.status if connection.session_connected else None
+        sample = None
+        if status is not None:
+            sample = {
+                "ok": True,
+                "connection_id": connection.id,
+                "session_connected": connection.session_connected,
+                "status": status,
+                "sampled_at": feedback.sampled_at,
+            }
+        return {
+            "config": connection.settings(can_configure=self.can_configure_agv),
+            "sample": sample,
+            "error": feedback.error,
+        }
+
+    def sse_snapshot(self) -> dict:
+        queue = self.task_queue
+        report = self._task_report
+        return {
+            "robot": self.robot_push(),
+            "agv": self.agv_push(),
+            "queue": queue.view() if queue is not None else None,
+            "task_report": ({"task": asdict(report) if report is not None else None} if self.workflow else None),
+            "preview": {"ok": True, **self.preview_gate.state(self.camera_hub)},
+        }
+
+    # ---- background session keep-alive
     def _keep_robot_session(self) -> None:
         delay = FEEDBACK_INTERVAL
         while not self._stop_robot_keepalive.wait(delay):
-            delay = FEEDBACK_INTERVAL
-            if self.command_pending.locked() or not self.operation.acquire(blocking=False):
-                continue
-            try:
-                connection = self.connection
-                controller = connection.controller
-                if controller is None or not connection.session_connected:
-                    continue
-                remaining = connection.feedback.next_poll - monotonic()
-                if remaining > 0:
-                    delay = remaining
-                    continue
-                self.poll_in_progress.set()
-                try:
-                    connection.feedback.save(asdict(controller.read_status()))
-                except ModbusError as exc:
-                    connection.feedback.save(None, error=str(exc))
-                    LOG.warning("Modbus 保活读取失败：%s", exc)
-                except StartRejected:
-                    # The controller already owns its session for another operation.
-                    pass
-                finally:
-                    self.poll_in_progress.clear()
-            finally:
-                self.operation.release()
+            delay = self._keep_robot_once()
+            self._keep_agv_once()
 
-    def server_close(self) -> None:
+    def _keep_robot_once(self) -> float:
+        if self.command_pending.locked() or not self.operation.acquire(blocking=False):
+            return FEEDBACK_INTERVAL
+        try:
+            connection = self.connection
+            controller = connection.controller
+            if controller is None or not connection.session_connected:
+                return FEEDBACK_INTERVAL
+            remaining = connection.feedback.next_poll - monotonic()
+            if remaining > 0:
+                return remaining
+            self.poll_in_progress.set()
+            try:
+                connection.feedback.save(asdict(controller.read_status()))
+            except ModbusError as exc:
+                connection.feedback.save(None, error=str(exc))
+                LOG.warning("Modbus 保活读取失败：%s", exc)
+            except StartRejected:
+                # The controller already owns its session for another operation.
+                pass
+            finally:
+                self.poll_in_progress.clear()
+        finally:
+            self.operation.release()
+        return FEEDBACK_INTERVAL
+
+    def _keep_agv_once(self) -> None:
+        """Keep the AGV sample fresh only while someone listens to the event stream."""
+        connection = self.agv_connection
+        if not self.events.has_global_subscribers or connection.controller is None or not connection.session_connected:
+            return
+        try:
+            DeviceService(self, "/api/agv/status")._get_agv_status(poll_revision=connection.id)
+        except Exception:
+            LOG.warning("AGV 状态后台刷新失败", exc_info=True)
+
+    # ---- lifecycle
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.shutdown_event.set()
         try:
             self._stop_robot_keepalive.set()
             if self._robot_keepalive_thread is not None:
@@ -313,126 +459,104 @@ class WebServer(ThreadingHTTPServer):
         finally:
             if self.camera_hub is not None:
                 self.camera_hub.close()
-            super().server_close()
+
+    def __enter__(self) -> "MDDriverRuntime":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
 
-class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
-    server: WebServer  # ty: ignore[incompatible-mutable-override]
+class DeviceService(WorkflowExecution):
+    """Robot, AGV and task-queue operations of one HTTP request.
+
+    Handlers record their reply in `result` as (HTTP status, JSON object); a service is used for exactly one request.
+    """
+
+    server: MDDriverRuntime
     _report_task = False
 
-    def setup(self) -> None:
-        self.request.settimeout(5)
-        super().setup()
+    def __init__(self, server: MDDriverRuntime, path: str = ""):
+        self.server = server
+        self.path = path
+        self.result: tuple[int, dict] | None = None
 
-    def _response(self, code: int, content: bytes, media_type: str) -> None:
-        self.send_response(code)
-        self.send_header("Content-Type", media_type)
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header(
-            "Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-        )
-        self.end_headers()
-        self.wfile.write(content)
+    def log_error(self, message: str, *args: object) -> None:
+        LOG.error(message, *args)
 
     def _json(self, code: int, payload: dict) -> None:
-        content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        if not self._report_task:
-            self._response(code, content, "application/json; charset=utf-8")
-            return
-        report = TaskReport(self.path, payload["message"], code, payload.get("outcome"))
-        self.server.task_report = report
-        self._report_task = False
-        self.log_message("任务结果 %s HTTP %d %s", report.path, code, report.message)
-        try:
-            self._response(code, content, "application/json; charset=utf-8")
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.log_message("客户端连接已关闭，任务结果可通过 /api/tasks/current 查询")
+        if self._report_task:
+            report = TaskReport(self.path, payload["message"], code, payload.get("outcome"))
+            self.server.task_report = report
+            self._report_task = False
+            LOG.info("任务结果 %s HTTP %d %s", report.path, code, report.message)
+        self.result = (code, payload)
 
     def _error(self, code: int, message: str, *, outcome: str = "rejected") -> None:
-        connection = self.server.connection
-        self._json(
-            code,
-            {
-                "ok": False,
-                "message": message,
-                "outcome": outcome,
-                "steps": [],
-                "connection_id": connection.id,
-                "session_connected": connection.session_connected,
-            },
-        )
+        self._json(code, self.server.robot_error_payload(message, outcome=outcome))
 
-    def _allowed_host(self) -> str | None:
-        port = self.server.server_port
-        hosts = self.headers.get_all("Host", [])
-        suffix = "" if port == 80 else f":{port}"
-        listen = self.server.server_address[0]
-        assert isinstance(listen, str)
-        network = self.server.lan_network
-        if network is not None and IPv4Address(self.client_address[0]) not in network:
-            return None
-        if listen == "0.0.0.0":
-            listen = self.connection.getsockname()[0]
-        allowed = (f"{listen}{suffix}",)
-        if network is None and listen == "127.0.0.1":
-            allowed += (f"localhost{suffix}",)
-        if len(hosts) == 1 and hosts[0] in allowed:
-            return hosts[0]
-        return None
+    # ---- GET
+    def not_found(self, message: str = "页面不存在") -> None:
+        self._error(HTTPStatus.NOT_FOUND, message)
 
-    def do_GET(self) -> None:
-        if self._allowed_host() is None:
-            self._error(HTTPStatus.FORBIDDEN, "请从允许的网段访问服务的监听地址")
+    def health(self) -> None:
+        if self.server.workflow is None:
+            self.not_found()
             return
-        assets = TASK_ASSETS if self.server.workflow is not None else ASSETS
-        if self.path in ("/", "/api/health") and self.server.workflow is not None:
-            self._json(
-                HTTPStatus.OK, {"ok": True, "mode": "managed", "programs": "/api/programs", "plates": "/api/plates"}
-            )
-        elif self.path == "/api/tasks/current" and self.server.workflow is not None:
-            task = self.server.task_report
-            self._json(HTTPStatus.OK, {"task": asdict(task) if task is not None else None})
-        elif self.path == "/api/tasks" and self.server.task_queue is not None:
-            self._json(HTTPStatus.OK, self.server.task_queue.view())
-        elif self.path.startswith("/api/tasks/") and self.server.task_queue is not None:
-            view = self.server.task_queue.task_view(self.path.removeprefix("/api/tasks/"))
-            if view is None:
-                self._error(HTTPStatus.NOT_FOUND, "任务不存在或已超出保留范围")
-            else:
-                self._json(HTTPStatus.OK, view)
-        elif self.path == PREVIEW_STATE:
-            self._json(HTTPStatus.OK, self._preview_state())
-        elif self.path == "/api/programs":
-            catalog: dict[str, object] = {
-                "programs": [{"program_id": key, **asdict(program)} for key, program in PROGRAMS.items()]
-            }
-            if self.server.workflow is not None:
-                catalog["home"] = {"kind": "home", "name": "回 Home", "station": HOME_STATION}
-            self._json(HTTPStatus.OK, catalog)
-        elif self.path == "/api/plates":
-            self._json(HTTPStatus.OK, {"plates": [{"int2": key, **asdict(plate)} for key, plate in PLATES.items()]})
-        elif self.path in assets:
-            filename, media_type = assets[self.path]
-            self._response(HTTPStatus.OK, (STATIC / filename).read_bytes(), media_type)
-        elif self.path == "/favicon.ico":
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.end_headers()
-        elif self.path == "/api/config":
-            settings = self.server.connection.settings(can_configure=self.server.can_configure)
-            if self.server.workflow is not None:
-                settings.update(manual_write_allowed=False, program_api=True)
-            self._json(HTTPStatus.OK, settings)
-        elif self.path in ("/api/status", "/api/status?include_plan_id=0"):
-            self._get_status(include_plan_id=self.path == "/api/status")
-        elif urlsplit(self.path).path == "/api/status":
-            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-            revision = query.get("connection_id", [])
+        self._json(HTTPStatus.OK, {"ok": True, "mode": "managed", "programs": "/api/programs", "plates": "/api/plates"})
+
+    def tasks_current(self) -> None:
+        if self.server.workflow is None:
+            self.not_found()
+            return
+        task = self.server.task_report
+        self._json(HTTPStatus.OK, {"task": asdict(task) if task is not None else None})
+
+    def tasks_list(self) -> None:
+        if self.server.task_queue is None:
+            self.not_found()
+            return
+        self._json(HTTPStatus.OK, self.server.task_queue.view())
+
+    def tasks_item(self, task_id: str) -> None:
+        if self.server.task_queue is None:
+            self.not_found()
+            return
+        view = self.server.task_queue.task_view(task_id)
+        if view is None:
+            self._error(HTTPStatus.NOT_FOUND, "任务不存在或已超出保留范围")
+        else:
+            self._json(HTTPStatus.OK, view)
+
+    def programs(self) -> None:
+        catalog: dict[str, object] = {
+            "programs": [{"program_id": key, **asdict(program)} for key, program in PROGRAMS.items()]
+        }
+        if self.server.workflow is not None:
+            catalog["home"] = {"kind": "home", "name": "回 Home", "station": HOME_STATION}
+        self._json(HTTPStatus.OK, catalog)
+
+    def plates(self) -> None:
+        self._json(HTTPStatus.OK, {"plates": [{"int2": key, **asdict(plate)} for key, plate in PLATES.items()]})
+
+    def robot_config(self) -> None:
+        settings = self.server.connection.settings(can_configure=self.server.can_configure)
+        if self.server.workflow is not None:
+            settings.update(manual_write_allowed=False, program_api=True)
+        self._json(HTTPStatus.OK, settings)
+
+    def robot_status(self, query: str) -> None:
+        if query == "":
+            self._get_status(include_plan_id=True)
+        elif query == "include_plan_id=0":
+            self._get_status(include_plan_id=False)
+        else:
+            parsed = parse_qs(query, keep_blank_values=True)
+            revision = parsed.get("connection_id", [])
             if (
-                set(query) != {"poll", "include_plan_id", "connection_id"}
-                or query["poll"] != ["1"]
-                or query["include_plan_id"] not in (["0"], ["1"])
+                set(parsed) != {"poll", "include_plan_id", "connection_id"}
+                or parsed["poll"] != ["1"]
+                or parsed["include_plan_id"] not in (["0"], ["1"])
                 or len(revision) != 1
                 or not revision[0].isascii()
                 or not revision[0].isdecimal()
@@ -440,27 +564,31 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             ):
                 self._error(HTTPStatus.BAD_REQUEST, "轮询参数无效")
                 return
-            self._get_status(include_plan_id=query["include_plan_id"] == ["1"], poll_revision=int(revision[0]))
-        elif self.path == "/api/agv/config":
-            self._json(HTTPStatus.OK, self.server.agv_connection.settings(can_configure=self.server.can_configure_agv))
-        elif self.path == "/api/agv/status":
+            self._get_status(include_plan_id=parsed["include_plan_id"] == ["1"], poll_revision=int(revision[0]))
+
+    def agv_config(self) -> None:
+        self._json(HTTPStatus.OK, self.server.agv_connection.settings(can_configure=self.server.can_configure_agv))
+
+    def agv_status(self, query: str) -> None:
+        if query == "":
             self._get_agv_status()
-        elif urlsplit(self.path).path == "/api/agv/status":
-            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-            revision = query.get("connection_id", [])
-            if (
-                set(query) != {"poll", "connection_id"}
-                or query["poll"] != ["1"]
-                or len(revision) != 1
-                or not revision[0].isascii()
-                or not revision[0].isdecimal()
-                or len(revision[0]) > 18
-            ):
-                self._agv_error(HTTPStatus.BAD_REQUEST, "AGV 轮询参数无效")
-                return
-            self._get_agv_status(poll_revision=int(revision[0]))
-        else:
-            self._error(HTTPStatus.NOT_FOUND, "页面不存在")
+            return
+        parsed = parse_qs(query, keep_blank_values=True)
+        revision = parsed.get("connection_id", [])
+        if (
+            set(parsed) != {"poll", "connection_id"}
+            or parsed["poll"] != ["1"]
+            or len(revision) != 1
+            or not revision[0].isascii()
+            or not revision[0].isdecimal()
+            or len(revision[0]) > 18
+        ):
+            self._agv_error(HTTPStatus.BAD_REQUEST, "AGV 轮询参数无效")
+            return
+        self._get_agv_status(poll_revision=int(revision[0]))
+
+    def preview_state(self) -> None:
+        self._json(HTTPStatus.OK, self._preview_state())
 
     def _preview_state(self) -> dict:
         return {"ok": True, **self.server.preview_gate.state(self.server.camera_hub)}
@@ -468,7 +596,7 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
     def _set_preview(self, payload: dict) -> None:
         enabled = payload.get("enabled")
         if payload.keys() != {"enabled"} or type(enabled) is not bool:
-            self._error(HTTPStatus.BAD_REQUEST, "请传入 {\"enabled\": true 或 false}")
+            self._error(HTTPStatus.BAD_REQUEST, '请传入 {"enabled": true 或 false}')
             return
         self.server.preview_gate.set_enabled(enabled)
         self._json(HTTPStatus.OK, self._preview_state())
@@ -540,36 +668,36 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
             self._error(HTTPStatus.CONFLICT, str(exc))
         return None
 
-    def do_POST(self) -> None:
-        host = self._allowed_host()
+    # ---- POST
+    def precheck_post(self) -> bool:
+        """Path and mode rules that apply before the body is read. Records the error and returns False."""
         managed = self.server.workflow is not None
-        origin = self.headers.get_all("Origin", [])
-        if host is None or (origin != [f"http://{host}"] and (origin or not managed)):
-            self._error(HTTPStatus.FORBIDDEN, "操作请求必须来自允许的网段和来源")
-            return
-        if self.path not in ROBOT_POST and self.path not in AGV_POST and self.path not in QUEUE_POST and self.path != PREVIEW_STATE:
+        if (
+            self.path not in ROBOT_POST
+            and self.path not in AGV_POST
+            and self.path not in QUEUE_POST
+            and self.path != PREVIEW_STATE
+        ):
             self._error(HTTPStatus.NOT_FOUND, "接口不存在")
-            return
-        if managed and self.path in ("/api/start", "/api/write"):
+        elif managed and self.path in ("/api/start", "/api/write"):
             self._error(HTTPStatus.FORBIDDEN, "流程 API 请使用 /api/programs/start 执行程序")
-            return
-        if not managed and self.path in ("/api/programs/start", "/api/robot/control"):
+        elif not managed and self.path in ("/api/programs/start", "/api/robot/control"):
             self._error(HTTPStatus.CONFLICT, "程序接口需要启用流程 API")
-            return
-        if self.headers.get_content_type() != "application/json":
-            self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式必须是 JSON")
-            return
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 1 <= size <= 8192:
-                raise ValueError
-            payload = json.loads(self.rfile.read(size))
-            if not isinstance(payload, dict):
-                raise ValueError
-        except (ValueError, OSError):
-            self._error(HTTPStatus.BAD_REQUEST, "无法读取操作请求")
-            return
+        else:
+            return True
+        return False
 
+    def post(self, payload: dict) -> None:
+        try:
+            self._post(payload)
+        finally:  # push the new device state to event streams right away
+            if self.path in ROBOT_POST:
+                self.server.publish_robot()
+            elif self.path in AGV_POST:
+                self.server.publish_agv()
+
+    def _post(self, payload: dict) -> None:
+        managed = self.server.workflow is not None
         if self.path == PREVIEW_STATE:
             self._set_preview(payload)
             return
@@ -1335,3 +1463,54 @@ class RequestHandler(WorkflowExecution, BaseHTTPRequestHandler):
         if workflow is not None and action == "cancel":
             workflow.record_cancel()
         self._agv_command_reply(connection, result)
+
+
+class WebServer(MDDriverRuntime):
+    """The runtime bound to a TCP port and served by Uvicorn (embedding and tests; the CLI runs Uvicorn itself)."""
+
+    def __init__(self, port: int, controller: RobotController | None = None, **options):
+        super().__init__(controller, **options)
+        self._socket: socket.socket | None = None
+        try:
+            import uvicorn
+
+            from .api_fastapi import create_fastapi_app
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._socket = sock
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((self.listen, port))
+            sock.listen(128)
+            self.server_address = sock.getsockname()
+            self.server_port: int = self.server_address[1]
+            self.app = create_fastapi_app(self)
+            config = uvicorn.Config(
+                self.app, host=self.listen, port=self.server_port, log_level="error", timeout_graceful_shutdown=5
+            )
+            self._uvicorn = uvicorn.Server(config)
+        except BaseException:
+            self.server_close()
+            raise
+
+    def serve_forever(self, poll_interval: float = 0.2) -> None:
+        assert self._socket is not None
+        self._uvicorn.run(sockets=[self._socket])
+
+    def shutdown(self) -> None:
+        self.shutdown_event.set()
+        uvicorn_server = getattr(self, "_uvicorn", None)
+        if uvicorn_server is not None:
+            uvicorn_server.should_exit = True
+
+    def server_close(self) -> None:
+        self.shutdown()
+        if self._socket is not None:
+            with suppress(OSError):
+                self._socket.close()
+        self.close()
+
+    def __enter__(self) -> "WebServer":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.server_close()

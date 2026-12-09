@@ -11,11 +11,11 @@ from .robot import RobotController, RobotStatus, StartRejected
 from .workflow import ACTIVE_NAVIGATION, IDLE_PROGRAM, Navigation, ProgramStopped, WorkflowUnknown
 
 if TYPE_CHECKING:
-    from .web import Connection, WebServer
+    from .web import Connection, MDDriverRuntime
 
 
 class WorkflowExecution:
-    server: WebServer
+    server: MDDriverRuntime
     _robot_stop_count: int | None = None
 
     def _check_execution_open(self) -> None:

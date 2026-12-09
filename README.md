@@ -4,7 +4,7 @@
 
 ## 流程 API
 
-> 相机与视觉检测（`/api/v1/*`）的下游调用说明见下文「下游调用指南：相机与视觉检测 API」。`/docs`（OpenAPI）只包含 `/api/v1/*` 与 `/api/preview/state`，本节的机械臂 / AGV / 队列接口以本文为准。
+> 相机与视觉检测（`/api/v1/*`）的下游调用说明见下文「下游调用指南：相机与视觉检测 API」。全部接口（`/api/*` 与 `/api/v1/*`）由同一个 FastAPI 服务提供，`/docs`（OpenAPI）列出所有接口；本节的机械臂 / AGV / 队列接口的字段与流程以本文为准。
 
 Mac 本机访问 `http://127.0.0.1:8082`。局域网设备使用 Mac 当前的 IPv4 地址和 `8082` 端口。服务监听 `0.0.0.0`，切换网络后更新客户端使用的地址即可。流程 API 使用 HTTP，当前无需鉴权。
 
@@ -198,7 +198,7 @@ md_post /api/robot/control '{"connection_id":101,"confirmed":true,"action":"set_
 
 | 入口 | 说明 |
 | --- | --- |
-| `/docs`、`/openapi.json` | FastAPI 自动文档，**只包含 `/api/v1/*` 与 `/api/preview/state`**。机械臂、AGV、任务队列（`/api/*`）沿用本文上方各节的说明，它们由内部服务转发，不在 `/docs` 中。 |
+| `/docs`、`/openapi.json` | FastAPI 自动文档，列出 `/api/*` 与 `/api/v1/*` 的全部接口（旧的 `/api/*` 接口的请求体在文档中只标注为 JSON 对象，字段以本文上方各节为准）。 |
 | `/api/v1/*` | 面向模型 / 下游服务的相机与视觉任务接口（本节） |
 | `/api/*`、`/tasks` | 机械臂 / AGV / 队列接口与人工工作台（上文） |
 | `/preview` | 人工看画面页面，默认关闭，见「人工预览开关」 |
@@ -258,7 +258,9 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 | 方法和路径 | 说明 |
 | --- | --- |
 | `POST /api/v1/vision-tasks` | 提交任务，返回 `202`、`task_id`、`status_url`。 |
-| `GET /api/v1/vision-tasks/{task_id}` | 查询任务。`?wait_state=<阶段>&timeout=<秒，最大 60>` 为长轮询：到达该阶段或任务结束即返回。 |
+| `GET /api/v1/vision-tasks/{task_id}` | 查询任务。`?wait_state=<阶段>&timeout=<秒，最大 60>` 为长轮询：到达该阶段或任务结束即返回（异步等待，不占工作线程）。 |
+| `GET /api/v1/vision-tasks/{task_id}/events` | SSE（`text/event-stream`）：连接后先推一次 `vision_task` 事件，之后每次阶段 / 抓拍 / 判定变化都推送，任务结束后服务端自动关闭；每 15 秒一条 `: keepalive`。 |
+| `GET /api/v1/events` | SSE 总事件流（`/tasks` 页面使用）：先推 `snapshot`，之后推 `queue`、`vision_task`、`preview`、`task_report`、`robot`、`agv`。 |
 | `POST /api/v1/vision-tasks/{task_id}/ack` | `{"capture_seq":1,"received":true}`，确认是否收到照片。 |
 | `POST /api/v1/vision-tasks/{task_id}/decision` | `{"capture_seq":1,"action":"pass","reason":"…"}`，给出判定。 |
 | `GET /api/v1/captures/{capture_id}` | 该次抓拍的 zip（同 `burst`）。响应头 `X-Capture-Ts-Ms`、`X-Button-Pressed-Ts-Ms`。 |
@@ -315,7 +317,7 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 | 场景 | `action` | 服务动作 | 结果 |
 | --- | --- | --- | --- |
 | 开关机（程序 12，`int3=1`）按到了 | `pass` | 写 `BitIn20` 脉冲，机器人正常结束 plan 12 | `completed`，`verdict=pass` |
-| 开关机没按到 | `retry_power`（别名 `retry_action`） | 写 `BitIn20` 结束 plan 12 → 重新力控标定（`BitIn12`）→ 执行程序 2（电源）→ 重跑程序 12。受 `max_attempts` 限制 | 最终 `completed` 或 `failed` |
+| 开关机没按到 | `retry_power`（别名 `retry_action`） | 写 `BitIn20` 结束 plan 12 → 重新力控标定（`BitIn12`）→ 执行程序 2（电源）→ 重跑程序 12。受 `max_attempts` 限制。可带 `param`：`0` 重试关机、`1` 重试开机，覆盖任务的 `power_int2`；其他值返回 400 | 最终 `completed` 或 `failed` |
 | 盘按钮（程序 11）按到了 | `pass` | 写 `BitIn20` 脉冲，机器人正常结束 | `completed`，`verdict=pass` |
 | 盘按钮没按到 | `retry_button`（别名 `retry_action`） | **不结束 plan**，写 `BitIn21` 脉冲让机器人重按；等 `BitOut21/22/23` 撤销后再次触发，并重新记录 `BitOut30` 时间。受 `max_attempts` 限制 | 继续等待下一次抓拍 |
 | stage 放置（程序 12，`int3=2`）有问题 | `stage_error`（别名 `handover`） | 写 `BitIn20` 脉冲，正常结束 plan 12，**队列不暂停**，由下游排布后续任务 | `completed`，`verdict=stage_error` |
@@ -434,4 +436,17 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-测试目录内的本机 Modbus TCP 从站用于核对请求和握手反馈。
+测试目录内的本机 Modbus TCP 从站用于核对请求和握手反馈。`flexiv_amr` 没有 macOS wheel，依赖它的测试在 Mac 上会跳过；`tests/test_fastapi_sse.py` 使用 `tests/fake_amr_sdk.py` 替身，在任何平台都能运行。
+
+## Linux 离线部署包
+
+部署目标是 Linux（x86_64 或 aarch64，glibc）。在有网络的机器上制作一次：
+
+```bash
+./deploy/linux/package.sh              # 两种架构，输出 dist/mddriver-linux/ 与 dist/mddriver-linux.tar.gz
+./deploy/linux/package.sh --arch aarch64   # 只打 Orin 等 aarch64 机器
+```
+
+打包脚本按 `uv.lock` 锁定的版本和 SHA-256 下载全部依赖（`fastapi`、`uvicorn`、`starlette`、`pydantic` 及 `pydantic_core`、`anyio`、`numpy`、`opencv-python-headless`、`pymodbus` 等，Python 3.12 的 manylinux 版本），再从 `flexiv_amr_sdk` v1.0.1 发布页取 `flexiv_amr` wheel，并取 CPython 3.12 独立运行时。下载缓存在 `wheels/`、`runtime/`（均不入 git），再次打包会复用。
+
+把 `dist/mddriver-linux.tar.gz` 拷到目标机器解压，核对 `robot.local.toml`、`agv.local.toml`、`cameras.json` 后执行 `./start.sh`：脚本离线建好本地 Python 环境（依赖更新后自动重建）并以 `--managed-api --listen 0.0.0.0 --port 8082` 启动。

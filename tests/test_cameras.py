@@ -155,6 +155,7 @@ class CameraHubTests(unittest.TestCase):
         self.assertEqual(jpeg[:3], b"\xff\xd8\xff")
         self.assertGreaterEqual(stamp, called)
         clean = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        assert clean is not None
         self.assertEqual(clean.shape, (48, 64, 3))
         hud, _ = self.hub.capture_photo("SN1", clean=False)
         self.assertNotEqual(hud, jpeg)
@@ -222,10 +223,13 @@ class CameraHubTests(unittest.TestCase):
     def test_changing_the_mode_restarts_a_running_stream_with_the_new_size(self):
         self.hub.begin_watch(0.2)
         first = cv2.imdecode(np.frombuffer(self.hub.capture_photo("Head")[0], np.uint8), cv2.IMREAD_COLOR)
+        assert first is not None
         self.assertEqual(first.shape, (48, 64, 3))
         self.hub.set_mode("Head", "rgb", 1280, 720, 15)
         jpeg, _ = self.hub.capture_photo("Head")
-        self.assertEqual(cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape, (72, 128, 3))
+        resized = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        assert resized is not None
+        self.assertEqual(resized.shape, (72, 128, 3))
         self.hub.end_watch()
 
 

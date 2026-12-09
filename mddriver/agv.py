@@ -10,12 +10,12 @@ from dataclasses import asdict, dataclass
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 try:
     import flexiv_amr as _flexiv_amr
 except ImportError:  # pragma: no cover - depends on interpreter version/platform
-    _flexiv_amr = None
+    _flexiv_amr: Any = None
 
 
 DEFAULT_STATUS_PORT = 19204

@@ -9,10 +9,7 @@ from threading import Thread
 from time import monotonic, sleep, time
 from unittest.mock import patch
 
-import uvicorn
-
 from mddriver.agv import AgvConfig, AgvController, sdk_available
-from mddriver.api_fastapi import create_fastapi_app
 from mddriver.config import Inputs, RobotConfig
 from mddriver.robot import RobotController
 from mddriver.web import WebServer
@@ -53,20 +50,12 @@ class VisionWorkflowTests(unittest.TestCase):
                 camera_hub=self.hub,
             )
         )
-        backend = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        backend.start()
-        self.addCleanup(backend.join)
-        self.addCleanup(self.server.shutdown)
-
-        app = create_fastapi_app(self.server, self.server.server_port)
-        front = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
-        front_thread = Thread(target=front.run, daemon=True)
+        front_thread = Thread(target=self.server.serve_forever, daemon=True)
         front_thread.start()
-        wait_until(lambda: front.started, message="FastAPI 未启动")
-        self.port = front.servers[0].sockets[0].getsockname()[1]
+        self.port = self.server.server_port
 
         def stop_front():
-            front.should_exit = True
+            self.server.shutdown()
             front_thread.join(timeout=10)
 
         self.addCleanup(stop_front)
@@ -155,10 +144,15 @@ class VisionWorkflowTests(unittest.TestCase):
             model.vx = 0.0
 
     def coil(self, address):
-        return [values[0] for function, written, values in self.model.write_log if function == 0x05 and written == address]
+        return [
+            values[0] for function, written, values in self.model.write_log if function == 0x05 and written == address
+        ]
 
     def wait_pulse(self, address, expected):
-        wait_until(lambda: self.coil(address)[: len(expected)] == expected, message=f"线圈 {address} 写入序列不符：{self.coil(address)}")
+        wait_until(
+            lambda: self.coil(address)[: len(expected)] == expected,
+            message=f"线圈 {address} 写入序列不符：{self.coil(address)}",
+        )
 
     def queue_view(self):
         return self.api("GET", "/api/tasks")[1]
@@ -281,9 +275,7 @@ class VisionWorkflowTests(unittest.TestCase):
 
         # Moving the AGV always means one calibration, even with force_calibration=False.
         self.arrive("LM4")
-        task = self.submit(
-            program_id=12, int3=2, pulse_seconds=0.05, duration_sec=0.2, force_calibration=False
-        )
+        task = self.submit(program_id=12, int3=2, pulse_seconds=0.05, duration_sec=0.2, force_calibration=False)
         self.wait_plan(1)  # IDLE before the AGV moves
         self.end_plan()
         wait_until(lambda: any(code == 3051 for code, _ in self.vehicle.model.commands), message="AGV 未下发导航")
@@ -514,7 +506,9 @@ class VisionWorkflowTests(unittest.TestCase):
             code, body = self.api("POST", "/api/tasks", {"kind": "vision", "confirmed": True, **fields})
             self.assertEqual(code, 400, (fields, body))
         self.assertEqual(self.api("POST", "/api/v1/vision-tasks", {"confirmed": True, "program_id": 3})[0], 422)
-        self.assertEqual(self.api("POST", "/api/v1/vision-tasks", {"confirmed": True, "program_id": 12, "x": 1})[0], 422)
+        self.assertEqual(
+            self.api("POST", "/api/v1/vision-tasks", {"confirmed": True, "program_id": 12, "x": 1})[0], 422
+        )
         self.assertEqual(self.api("GET", "/api/v1/vision-tasks/" + "0" * 32)[0], 404)
         self.assertEqual(self.decide("0" * 32, 1, "pass")[0], 404)
         self.assertEqual(self.model.write_log, [])
@@ -544,16 +538,22 @@ class VisionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/docs")[0], 200)
         paths = self.api("GET", "/openapi.json")[1]["paths"]
         self.assertIn("/api/v1/vision-tasks/{task_id}/decision", paths)
-        self.assertEqual([c["name"] for c in self.api("GET", "/api/v1/cameras")[1]["cameras"]], ["Head", "left", "right"])
+        self.assertEqual(
+            [c["name"] for c in self.api("GET", "/api/v1/cameras")[1]["cameras"]], ["Head", "left", "right"]
+        )
 
-        code, response, data = self.request("GET", "/api/v1/cameras/Head/photo", headers={"Origin": "http://model.example"})
+        code, response, data = self.request(
+            "GET", "/api/v1/cameras/Head/photo", headers={"Origin": "http://model.example"}
+        )
         self.assertEqual((code, response.getheader("Content-Type"), data[:3]), (200, "image/jpeg", b"\xff\xd8\xff"))
         self.assertGreater(int(response.getheader("X-Timestamp-Ms")), 1_700_000_000_000)
         self.assertEqual(response.getheader("Access-Control-Allow-Origin"), "*")
         self.assertEqual(self.request("GET", "/api/v1/cameras/CPC2963000LL/photo")[0], 200)
         self.assertEqual(self.request("GET", "/api/v1/cameras/nobody/photo")[0], 404)
         self.assertEqual(self.api("POST", "/api/v1/cameras/left/mode", {"width": 1, "height": 1, "fps": 1})[0], 400)
-        self.assertEqual(self.api("POST", "/api/v1/cameras/left/mode", {"width": 640, "height": 480, "fps": 30})[0], 200)
+        self.assertEqual(
+            self.api("POST", "/api/v1/cameras/left/mode", {"width": 640, "height": 480, "fps": 30})[0], 200
+        )
 
         code, response, data = self.request("POST", "/api/v1/cameras/right/burst", {"duration_sec": 0.2})
         self.assertEqual((code, response.getheader("Content-Type")), (200, "application/zip"))
@@ -612,9 +612,11 @@ class VisionWorkflowTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/preview.js")[0], 200)
         self.assertEqual(self.api("GET", "/api/nope")[0], 404)
 
-        # The built-in HTTP server answers the preview switch too.
+        # The preview switch is shared with the console.
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
-        connection.request("POST", "/api/preview/state", json.dumps({"enabled": True}), {"Content-Type": "application/json"})
+        connection.request(
+            "POST", "/api/preview/state", json.dumps({"enabled": True}), {"Content-Type": "application/json"}
+        )
         reply = connection.getresponse()
         self.assertEqual((reply.status, json.loads(reply.read())["enabled"]), (200, True))
         connection.close()

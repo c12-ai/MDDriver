@@ -14,7 +14,7 @@
 2. **连接维护与运行参数解耦**：
    - 机械臂与 AGV 的 TCP 连接卡片均只维护底层网络会话（IP 与端口），连接建立后锁定地址与端口；方案 ID、路由变量编号、站号、I/O 位号、控制权限及 AGV 常用站点均可在保持 TCP 会话与 1 秒轮询的同时热更新。
 3. **本机单进程、零前端构建依赖、局域网离线可运行**：
-   - 后端基于 Python 3.11+ 标准库 `ThreadingHTTPServer` 与 `pymodbus==3.11.4`；AGV 模块按需加载官方 `flexiv_amr` wheel（未安装时自动优雅降级，不影响机械臂控制）。
+   - 后端基于 Python 3.11+ 的 **FastAPI + Uvicorn**（单端口、单进程；旧的标准库 `ThreadingHTTPServer` 与回环转发已移除）与 `pymodbus==3.11.4`；AGV 模块按需加载官方 `flexiv_amr` wheel（未安装时自动优雅降级，不影响机械臂控制）。
    - 前端为原生 HTML / CSS / ES2020 JavaScript（无外部 CDN、无打包工具、无 `innerHTML` 拼接），通过严格 CSP 与 `Host`/`Origin` 校验防护跨站攻击。
 
 ---
@@ -29,8 +29,8 @@ flowchart TB
         Poll["1s 定时轮询调度器\n(页签切换 & 页面隐藏自动暂停)"]
     end
 
-    subgraph Server["MDDriver Python 服务 (ThreadingHTTPServer · 127.0.0.1)"]
-        HTTP["RequestHandler\nHost/Origin 校验 · JSON 限长 · CSP"]
+    subgraph Server["MDDriver Python 服务 (FastAPI + Uvicorn · 单端口)"]
+        HTTP["GuardMiddleware + 路由\nHost/Origin/网段校验 · JSON 限长 · CSP · /api/v1 CORS · SSE 事件流"]
 
         subgraph RobotDomain["机械臂控制域 (独立并发锁)"]
             R_Conn["Connection (递增 connection_id)\nFeedbackSample (1s 共享缓存)"]
@@ -79,7 +79,13 @@ MDDriver/
 │   ├── modbus.py                  # PyModbus TCP 封装（无重试、3s 缓冲、SHUT_RDWR、异常分级）
 │   ├── robot.py                   # 机械臂会话管理、热更新参数与 6 步启动握手状态机
 │   ├── agv.py                     # Flexiv AMR SDK (SEER) 封装、遥测格式化与站点导航控制
-│   ├── web.py                     # ThreadingHTTPServer、双域并发控制、共享采样缓存与 REST API
+│   ├── web.py                     # MDDriverRuntime（共享设备状态、保活线程、事件发布）、DeviceService（机械臂/AGV/队列业务，按请求实例化）、WebServer（绑定端口的 Uvicorn 封装）
+│   ├── api_fastapi.py             # FastAPI 应用：全部 /api/*、/api/v1/*、/preview*、页面与 SSE 事件流，GuardMiddleware 安全层
+│   ├── events.py                  # EventBus：工作线程 → asyncio 订阅者的线程安全事件扇出（SSE 与异步长轮询）
+│   ├── vision.py                  # 视觉握手（程序 11/12）、CaptureStore（条数 + 256 MiB 字节双上限）
+│   ├── cameras.py                 # 奥比中光相机枢纽、预览开关、CameraHubProtocol
+│   ├── task_queue.py              # 任务队列与调度
+│   ├── execution.py / workflow.py # 车臂联锁执行与流程状态
 │   ├── bitin_probe.py             # 独立 CLI 诊断工具：逐地址写线圈对照 Elements BitIn
 │   └── static/
 │       ├── index.html             # 双页签工作台页面结构
@@ -258,8 +264,8 @@ sequenceDiagram
 
 ### 6.3 安全防护边界
 
-- **监听地址**。服务默认监听回环地址。流程 API 可监听指定 IPv4 并限制来源网段，也可使用 `0.0.0.0` 接受所有 IPv4 接口上的连接。
-- **Host 与 Origin 校验**。`GET` 和 `POST` 要求单一 `Host` 与请求到达的本机 IPv4 地址和端口匹配，通过 `127.0.0.1` 连接时也接受 `localhost`。`POST` 要求同源 `Origin`，流程 API 也接受程序客户端省略 `Origin`。请求使用 JSON，正文上限为 `8192` 字节。
+- **监听地址**。服务默认监听回环地址。流程 API 可监听指定 IPv4 并限制来源网段（`--lan-network`，对所有路径生效），也可使用 `0.0.0.0` 接受所有 IPv4 接口上的连接。
+- **Host 与 Origin 校验**。页面与 `/api/*` 要求单一 `Host` 与请求到达的本机 IPv4 地址和端口匹配，通过 `127.0.0.1` 连接时也接受 `localhost`。`POST` 要求同源 `Origin`，流程 API 也接受程序客户端省略 `Origin`。请求使用 JSON，正文上限为 `8192` 字节。模型接口 `/api/v1/*` 面向程序与跨域模型客户端，仅受网段限制，并且是唯一返回 CORS 头（`Access-Control-Allow-Origin: *`）的路径；设备控制接口永远不返回 CORS 头。
 - **响应安全头**：所有响应统一注入 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`。
 
 ---
@@ -271,12 +277,22 @@ sequenceDiagram
   - 机械臂与 AGV 在已连接态下自动锁定 IP/Port 输入框；修改方案 ID、路由编号、站号、I/O 位号、控制权限或 AGV 常用站点时，通过 `change` 事件或显式「应用参数 / 保存站点」按钮调用热更新接口，**不清空历史遥测、不中断自动轮询、不重建 TCP**。
 - **失效与断线视觉语义**：刷新失败或连接断开时，将状态标签切为 `stale`（灰显保留“上次成功读数”及采样时间戳）并自动取消现场确认勾选，防止操作员依据陈旧画面误下发启动或移动指令。
 - **零 XSS 渲染**：所有动态文本统一通过 `textContent` 与 `document.createElement` 构建，不使用 `innerHTML`。
+- **SSE 实时推送（`/tasks`）**：`tasks.js` 通过单条 `EventSource('/api/v1/events')` 接收 `snapshot`、`queue`、`task_report`、`preview`、`robot`、`agv` 事件，只占浏览器 1 个连接槽；连接建立后停止 1.5 秒轮询，断线时自动回退到原有轮询，页面隐藏时关闭事件流。
+
+### 7.1 事件流与异步长等待
+
+- `EventBus`（`mddriver/events.py`）把工作线程里的状态变化（队列、视觉任务阶段、预览开关、任务结果）线程安全地投递给 asyncio 订阅者；慢消费者队列满时丢弃最旧事件，绝不阻塞硬件线程。
+- `GET /api/v1/events`：多路复用事件流，先推 `snapshot`，随后推变化；有订阅者期间才在后台刷新 AGV 状态。`GET /api/v1/vision-tasks/{task_id}/events`：单个视觉任务的阶段事件，任务结束后自动关闭。两者每 15 秒发送 `: keepalive`，服务停止时立即结束。
+- `GET /api/v1/vision-tasks/{task_id}?wait_state=...&timeout=...` 已改为异步等待，不再占用工作线程。设备类路由保持同步函数（线程池执行），客户端断开不会中断机械臂/AGV 握手。
 
 ---
 
 ## 8. 测试与验证架构（`tests/`）
 
-项目无需真实硬件即可在本地通过双协议回环模拟器完成全链路自动化测试（共 55 项测试）：
+项目无需真实硬件即可在本地通过双协议回环模拟器完成全链路自动化测试：
+
+- **`tests/fake_amr_sdk.py`**：`flexiv_amr` 的测试替身（通过 `patch.object(mddriver.agv, "_flexiv_amr", fake_amr_sdk)` 注入），使 AGV 与视觉流程测试可在没有 Linux 二进制 wheel 的机器上运行。
+- **`tests/test_fastapi_sse.py`**：路由覆盖（OpenAPI）、CORS 与同源隔离、JSON 守卫、SSE 快照与实时事件、视觉任务事件流、异步 `wait_state`、`retry_power` 的 `param` 覆盖、`CaptureStore` 字节上限、相机洁净 JPEG 复用与嵌套预录。
 
 - **`tests/modbus_peer.py`（`FlexivSimulator`）**：基于 `pymodbus` `ModbusTcpServer` 实现的 v2.0.0 零基地址从站模拟器，完整模拟上升沿清错、电机使能、程序请求、方案 ID 确认回读、允许运动互锁与运行时长状态机。
 - **`tests/seer_peer.py`（`SeerSimulator`）**：基于原生 TCP Socket 实现的 5 通道 SEER 二进制帧模拟器（`0x5A 0x01` 帧头 + JSON 载荷），直接驱动真实的 `flexiv_amr.SeerAmrClient` C++ 绑定进行端到端集成测试。

@@ -10,7 +10,7 @@ from mddriver.agv import AgvConfig, AgvController, sdk_available
 from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, Inputs, RobotConfig
 from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
-from mddriver.web import RequestHandler, WebServer
+from mddriver.web import DeviceService, WebServer
 from tests.modbus_peer import FlexivSimulator
 from tests.seer_peer import SeerSimulator
 
@@ -530,7 +530,7 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(sum(code == 3051 for code, _ in self.vehicle.model.commands), 1)
 
     def test_rechecks_station_after_navigation_before_target_start(self):
-        wait_for_arrival = RequestHandler._wait_for_arrival
+        wait_for_arrival = DeviceService._wait_for_arrival
 
         def change_station_after_arrival(handler, trip):
             wait_for_arrival(handler, trip)
@@ -538,7 +538,7 @@ class WorkflowApiTests(unittest.TestCase):
             with model._lock:
                 model.current_station = "LM1"
 
-        with patch.object(RequestHandler, "_wait_for_arrival", change_station_after_arrival):
+        with patch.object(DeviceService, "_wait_for_arrival", change_station_after_arrival):
             future = self.pool.submit(self.start, 3, 2)
             self.wait_for_navigation()
             self.arrive("LM4")
@@ -566,7 +566,7 @@ class WorkflowApiTests(unittest.TestCase):
         self.robot.model.run_seconds = 20
         waiting = Event()
         release = Event()
-        wait_for_idle = RequestHandler._wait_for_idle
+        wait_for_idle = DeviceService._wait_for_idle
 
         def wait_then_timeout(handler):
             waiting.set()
@@ -574,7 +574,7 @@ class WorkflowApiTests(unittest.TestCase):
             with patch("mddriver.execution.monotonic", side_effect=[0, 121]):
                 return wait_for_idle(handler)
 
-        with patch.object(RequestHandler, "_wait_for_idle", wait_then_timeout):
+        with patch.object(DeviceService, "_wait_for_idle", wait_then_timeout):
             future = self.pool.submit(self.navigate, "LM4")
             try:
                 self.assertTrue(waiting.wait(3))

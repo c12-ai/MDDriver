@@ -9,12 +9,14 @@ Both replies are pulses: they are written 1, held for a moment and then always w
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from threading import Condition, Lock
+from threading import Condition, Event, Lock
 from time import monotonic, sleep, time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -27,12 +29,14 @@ from .robot import RobotStatus, StartRejected
 from .workflow import WorkflowUnknown
 
 if TYPE_CHECKING:
+    from .events import EventBus
     from .task_queue import QueuedTask
 
 LOG = logging.getLogger(__name__)
 TERMINAL_STATES = frozenset({"completed", "failed", "unknown", "cancelled"})
 MAX_RUNS = 100
 MAX_CAPTURES = 50
+MAX_CAPTURE_BYTES = 256 * 1024 * 1024
 POLL_SECONDS = 0.05
 ROBOT_WATCH_SECONDS = 0.5
 RELEASE_TIMEOUT_SECONDS = 60.0
@@ -80,17 +84,31 @@ class CaptureRecord:
 class CaptureStore:
     """Bounded in-memory store of recent frame bundles."""
 
-    def __init__(self, limit: int = MAX_CAPTURES) -> None:
+    def __init__(self, limit: int = MAX_CAPTURES, max_bytes: int = MAX_CAPTURE_BYTES) -> None:
         self._lock = Lock()
         self._limit = limit
+        self._max_bytes = max_bytes
+        self._bytes = 0
         self._items: OrderedDict[str, CaptureRecord] = OrderedDict()
+
+    @property
+    def total_bytes(self) -> int:
+        with self._lock:
+            return self._bytes
+
+    @staticmethod
+    def _size(record: CaptureRecord) -> int:
+        return len(record.zip_bytes) + len(record.photo)
 
     def put(self, zip_bytes: bytes, photo: bytes, manifest: dict[str, Any]) -> str:
         capture_id = uuid4().hex
+        record = CaptureRecord(capture_id, zip_bytes, photo, manifest)
         with self._lock:
-            self._items[capture_id] = CaptureRecord(capture_id, zip_bytes, photo, manifest)
-            while len(self._items) > self._limit:
-                self._items.popitem(last=False)
+            self._items[capture_id] = record
+            self._bytes += self._size(record)
+            while len(self._items) > self._limit or (len(self._items) > 1 and self._bytes > self._max_bytes):
+                _, oldest = self._items.popitem(last=False)
+                self._bytes -= self._size(oldest)
         return capture_id
 
     def get(self, capture_id: str) -> CaptureRecord | None:
@@ -117,21 +135,28 @@ class VisionRun:
 class VisionCoordinator:
     """State shared between the queue worker (robot side) and the API (model side)."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_change: Callable[[dict[str, Any]], None] | None = None) -> None:
         self._cond = Condition()
         self._runs: OrderedDict[str, VisionRun] = OrderedDict()
         self.captures = CaptureStore()
+        self.on_change = on_change
+
+    def _emit(self, snapshot: dict[str, Any]) -> None:
+        if self.on_change is not None:
+            self.on_change(snapshot)
 
     # ---- robot side
     def register(self, task_id: str, parameters: dict[str, Any]) -> None:
         with self._cond:
-            self._runs[task_id] = VisionRun(task_id, dict(parameters))
+            run = self._runs[task_id] = VisionRun(task_id, dict(parameters))
             while len(self._runs) > MAX_RUNS:
-                oldest = next((k for k, run in self._runs.items() if run.stage in TERMINAL_STATES), None)
+                oldest = next((k for k, item in self._runs.items() if item.stage in TERMINAL_STATES), None)
                 if oldest is None:
                     break
                 del self._runs[oldest]
             self._cond.notify_all()
+            snapshot = self._view(run)
+        self._emit(snapshot)
 
     def _run(self, task_id: str) -> VisionRun:
         run = self._runs.get(task_id)
@@ -146,6 +171,8 @@ class VisionCoordinator:
             for name, value in fields.items():
                 setattr(run, name, value)
             self._cond.notify_all()
+            snapshot = self._view(run)
+        self._emit(snapshot)
 
     def finish(self, task_id: str, state: str, message: str) -> None:
         with self._cond:
@@ -157,6 +184,8 @@ class VisionCoordinator:
             run.awaiting = None
             run.updated_at = time()
             self._cond.notify_all()
+            snapshot = self._view(run)
+        self._emit(snapshot)
 
     def add_capture(self, task_id: str, record: dict[str, Any]) -> dict[str, Any]:
         with self._cond:
@@ -165,7 +194,9 @@ class VisionCoordinator:
             record = {**record, "capture_seq": run.capture_seq}
             run.captures.append(record)
             self._cond.notify_all()
-            return record
+            snapshot = self._view(run)
+        self._emit(snapshot)
+        return record
 
     def request_decision(self, task_id: str, capture: dict[str, Any], allowed: tuple[str, ...]) -> None:
         with self._cond:
@@ -174,11 +205,16 @@ class VisionCoordinator:
             run.awaiting = {"capture_seq": capture["capture_seq"], "allowed": list(allowed), "photo_received": False}
             run.stage, run.message, run.updated_at = "awaiting_receipt", "已拍照，等待请求方确认收到照片", time()
             self._cond.notify_all()
+            snapshot = self._view(run)
+        self._emit(snapshot)
 
     def set_verdict(self, task_id: str, verdict: str) -> None:
         with self._cond:
-            self._run(task_id).verdict = verdict
+            run = self._run(task_id)
+            run.verdict = verdict
             self._cond.notify_all()
+            snapshot = self._view(run)
+        self._emit(snapshot)
 
     def ack_receipt(self, task_id: str, capture_seq: int, received: bool, reason: str | None) -> dict[str, Any]:
         """The requester confirms (or denies) that it got the photo. Denied -> reshoot at the same pose."""
@@ -204,11 +240,16 @@ class VisionCoordinator:
                 run.decision = decision
                 run.decisions.append(decision)
                 self._cond.notify_all()
-                return {"capture_seq": capture_seq, "received": False, "action": "retry_capture"}
-            run.awaiting["photo_received"] = True
-            run.stage, run.message, run.updated_at = "awaiting_decision", "已确认收到照片，等待模型判定", time()
-            self._cond.notify_all()
-            return {"capture_seq": capture_seq, "received": True, "stage": "awaiting_decision"}
+                snapshot = self._view(run)
+                result = {"capture_seq": capture_seq, "received": False, "action": "retry_capture"}
+            else:
+                run.awaiting["photo_received"] = True
+                run.stage, run.message, run.updated_at = "awaiting_decision", "已确认收到照片，等待模型判定", time()
+                self._cond.notify_all()
+                snapshot = self._view(run)
+                result = {"capture_seq": capture_seq, "received": True, "stage": "awaiting_decision"}
+        self._emit(snapshot)
+        return result
 
     def wait_decision(self, task_id: str, timeout: float, poll: Callable[[], None]) -> dict[str, Any] | None:
         """Block for the model's decision; `poll` runs every slice and may raise to abort the wait."""
@@ -245,9 +286,10 @@ class VisionCoordinator:
             normalized = normalize_action(action, program_id)
             if normalized not in run.awaiting["allowed"]:
                 raise VisionError(
-                    HTTPStatus.BAD_REQUEST,
-                    f"该程序不接受 {action}，可用：{', '.join(run.awaiting['allowed'])}",
+                    HTTPStatus.BAD_REQUEST, f"该程序不接受 {action}，可用：{', '.join(run.awaiting['allowed'])}"
                 )
+            if normalized == "retry_power" and param is not None and (type(param) is not int or param not in (0, 1)):
+                raise VisionError(HTTPStatus.BAD_REQUEST, "retry_power 的 param 必须是 0（关机）或 1（开机）")
             decision = {
                 "capture_seq": capture_seq,
                 "action": normalized,
@@ -261,7 +303,9 @@ class VisionCoordinator:
             run.decision = decision
             run.decisions.append(decision)
             self._cond.notify_all()
-            return decision
+            snapshot = self._view(run)
+        self._emit(snapshot)
+        return decision
 
     def view(self, task_id: str) -> dict[str, Any] | None:
         with self._cond:
@@ -285,7 +329,8 @@ class VisionCoordinator:
             "awaiting_receipt": run.awaiting is not None and run.stage == "awaiting_receipt",
             "awaiting_decision": run.awaiting is not None and run.stage in ("awaiting_receipt", "awaiting_decision"),
             "photo_received": (
-                bool(run.awaiting.get("photo_received")) if run.awaiting
+                bool(run.awaiting.get("photo_received"))
+                if run.awaiting
                 else (run.captures[-1].get("received") if run.captures else None)
             ),
             "allowed_actions": list(run.awaiting["allowed"]) if run.awaiting else [],
@@ -309,6 +354,22 @@ class VisionCoordinator:
                 if remaining <= 0:
                     return self._view(run)
                 self._cond.wait(timeout=remaining)
+
+    async def wait_for_stage_async(
+        self, task_id: str, stage: str, timeout: float, events: EventBus, shutdown: Event
+    ) -> dict[str, Any] | None:
+        """Async long poll: like wait_for_stage, but parks on the event loop instead of a worker thread."""
+        deadline = monotonic() + timeout
+        async with events.subscribe() as queue:
+            while True:
+                view = self.view(task_id)  # checked after subscribing, so no update can slip through
+                if view is None or view["stage"] == stage or view["finished"] or shutdown.is_set():
+                    return view
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return view
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(queue.get(), timeout=min(remaining, 1.0))
 
 
 class VisionExecution(WorkflowExecution):
@@ -364,7 +425,7 @@ class VisionExecution(WorkflowExecution):
                     return f"模型判定 stage 放置异常（{reason}），程序 12 已正常结束，交由模型排布后续任务"
                 if attempt >= max_attempts:  # retry_power
                     raise VisionFailed(f"{label}已重试 {max_attempts} 次仍未通过")
-                self._vision_power_cycle(task)
+                self._vision_power_cycle(task, decision.get("param"))
         finally:
             if watching:
                 hub.end_watch()
@@ -421,12 +482,13 @@ class VisionExecution(WorkflowExecution):
         if result["outcome"] != "started":
             raise StartRejected(result["message"])
 
-    def _vision_power_cycle(self, task: QueuedTask) -> None:
+    def _vision_power_cycle(self, task: QueuedTask, power_override: int | None = None) -> None:
         workflow = self.server.workflow
         assert workflow is not None
         workflow.force_calibration()  # the retried power program repeats the force-control calibration
         self._vision_stage(task, "retrying", "开关机未成功，重新执行程序 2")
-        self._vision_start(2, task.parameters["power_int2"], None)
+        power = task.parameters["power_int2"] if power_override is None else power_override
+        self._vision_start(2, power, None)
         self._wait_for_program_completion(2)
 
     def _vision_robot(self) -> RobotStatus:
@@ -458,7 +520,9 @@ class VisionExecution(WorkflowExecution):
             if not (robot.running or robot.paused):
                 raise VisionFailed(f"{label} 已结束，但没有收到拍照到位信号")
             if monotonic() >= deadline:
-                raise VisionFailed(f"等待拍照到位信号超时（{params['trigger_timeout_sec']:.0f} 秒）。机器人可能停在拍照位")
+                raise VisionFailed(
+                    f"等待拍照到位信号超时（{params['trigger_timeout_sec']:.0f} 秒）。机器人可能停在拍照位"
+                )
             sleep(POLL_SECONDS)
 
         bit = active[0]
@@ -481,7 +545,10 @@ class VisionExecution(WorkflowExecution):
                 pre_roll_sec=params["pre_roll_sec"],
                 max_frames=params["max_frames"],
                 metadata={
-                    "task_id": task.id, "program_id": params["program_id"], "attempt": attempt, "bit": bit,
+                    "task_id": task.id,
+                    "program_id": params["program_id"],
+                    "attempt": attempt,
+                    "bit": bit,
                     "button_pressed_ts_ms": pressed_ms,
                 },
             )
@@ -511,7 +578,13 @@ class VisionExecution(WorkflowExecution):
         )
 
     def _vision_shoot_and_decide(
-        self, task: QueuedTask, attempt: int, label: str, allowed: tuple[str, ...], *, ignore_initial_bit30: bool = False
+        self,
+        task: QueuedTask,
+        attempt: int,
+        label: str,
+        allowed: tuple[str, ...],
+        *,
+        ignore_initial_bit30: bool = False,
     ) -> dict[str, Any]:
         """Shoot, then hold the robot until the photo is received and the model decides. A lost photo is
         shot again at the same pose (the original button-press time is kept)."""

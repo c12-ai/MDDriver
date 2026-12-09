@@ -34,6 +34,8 @@ let queueRenderKey = '';
 const preview = { state: null, error: '' };
 let refreshing;
 let timer;
+let eventSource = null;
+let sseConnected = false;
 
 async function request(path, body) {
   const options = body === undefined ? { signal: AbortSignal.timeout(10000) } : {
@@ -133,9 +135,69 @@ function refresh() {
   refreshing = Promise.all(jobs).finally(() => {
     refreshing = null;
     render();
-    if (!document.hidden) timer = setTimeout(refresh, 1500);
+    if (!document.hidden && !sseConnected) timer = setTimeout(refresh, 1500);
   });
   return refreshing;
+}
+
+// Live updates: one server-sent event stream replaces the polling. Polling resumes when it drops.
+function applyDevicePush(device, push) {
+  if (push.config.connection_id !== device.config?.connection_id) {
+    device.sample = null;
+    programConfirm.checked = false;
+  }
+  device.config = push.config;
+  device.sample = push.sample;
+  device.fresh = Boolean(push.config.session_connected && push.sample?.status && !push.error);
+  device.error = push.error || '';
+}
+
+function applySnapshot(data) {
+  applyDevicePush(robot, data.robot);
+  applyDevicePush(agv, data.agv);
+  queue = data.queue;
+  queueAvailable = data.queue !== null;
+  taskReportAvailable = data.task_report !== null;
+  serverTask = data.task_report ? data.task_report.task : null;
+  preview.state = data.preview;
+  preview.error = '';
+}
+
+function connectEvents() {
+  if (eventSource || typeof EventSource === 'undefined') return;
+  const source = new EventSource('/api/v1/events');
+  eventSource = source;
+  const listen = (name, handler) => source.addEventListener(name, (event) => {
+    handler(JSON.parse(event.data));
+    render();
+  });
+  source.addEventListener('open', () => {
+    sseConnected = true;
+    clearTimeout(timer);
+  });
+  listen('snapshot', (data) => {
+    applySnapshot(data);
+    if (!catalogLoaded) readCatalog().then(render);
+  });
+  listen('queue', (data) => { queue = data; queueAvailable = true; });
+  listen('task_report', (data) => { serverTask = data.task; });
+  listen('preview', (data) => { preview.state = data; preview.error = ''; });
+  listen('robot', (data) => applyDevicePush(robot, data));
+  listen('agv', (data) => applyDevicePush(agv, data));
+  source.addEventListener('error', () => {
+    sseConnected = false;
+    if (source.readyState === EventSource.CLOSED) eventSource = null;
+    if (!document.hidden && !refreshing) {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 1500);
+    }
+  });
+}
+
+function closeEvents() {
+  eventSource?.close();
+  eventSource = null;
+  sseConnected = false;
 }
 
 function setOptions(select, label, entries) {
@@ -546,6 +608,12 @@ programConfirm.addEventListener('change', render);
 byId('refresh-feedback').addEventListener('click', refresh);
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);
-  if (!document.hidden) refresh();
+  if (document.hidden) {
+    closeEvents();
+  } else {
+    connectEvents();
+    refresh();
+  }
 });
 refresh();
+connectEvents();

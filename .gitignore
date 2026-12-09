@@ -7,3 +7,8 @@ robot.local.toml
 agv.local.toml
 *.pdf
 wheels/
+dist/
+runtime/
+cameras.json
+mddriver.pid
+mddriver.log
