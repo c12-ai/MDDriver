@@ -29,6 +29,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .cameras import CameraError, CameraHubProtocol
+from .schemas import AGV_STATUS_QUERY, GET_MODELS, POST_MODELS, STATUS_QUERY, request_body
 from .task_queue import QueueConflict
 from .vision import CaptureStore, VisionCoordinator, VisionError
 from .web import (
@@ -552,8 +553,8 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
         getattr(service, method)(*args)
         return reply(service)
 
-    def add_get(path: str, method: str, tag: str, summary: str, *, query: bool = False) -> None:
-        if query:
+    def add_get(path: str, method: str, tag: str, summary: str, *, query: list | None = None) -> None:
+        if query is not None:
 
             def handler(request: Request) -> Response:
                 return call(path, method, request.url.query)
@@ -563,20 +564,35 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
             def handler() -> Response:
                 return call(path, method)
 
-        app.add_api_route(path, handler, methods=["GET"], tags=[tag], summary=summary, response_class=Response)
+        app.add_api_route(
+            path,
+            handler,
+            methods=["GET"],
+            tags=[tag],
+            summary=summary,
+            response_class=Response,
+            responses={200: {"model": GET_MODELS[path]}},
+            openapi_extra={"parameters": query} if query else None,
+        )
 
     add_get("/api/health", "health", "system", "健康检查（流程 API 模式）")
     add_get("/api/programs", "programs", "system", "机械臂程序目录")
     add_get("/api/plates", "plates", "system", "测试盘目录")
     add_get("/api/config", "robot_config", "robot", "机械臂连接与配置")
-    add_get("/api/status", "robot_status", "robot", "机械臂状态（含轮询参数）", query=True)
+    add_get("/api/status", "robot_status", "robot", "机械臂状态（含轮询参数）", query=STATUS_QUERY)
     add_get("/api/agv/config", "agv_config", "agv", "AGV 连接与配置")
-    add_get("/api/agv/status", "agv_status", "agv", "AGV 状态（含轮询参数）", query=True)
+    add_get("/api/agv/status", "agv_status", "agv", "AGV 状态（含轮询参数）", query=AGV_STATUS_QUERY)
     add_get("/api/tasks/current", "tasks_current", "tasks", "最近一次直接任务的结果")
     add_get("/api/tasks", "tasks_list", "tasks", "任务队列")
     add_get(PREVIEW_STATE, "preview_state", "preview", "人工预览开关状态")
 
-    @app.get("/api/tasks/{task_id}", tags=["tasks"], summary="单个队列任务", response_class=Response)
+    @app.get(
+        "/api/tasks/{task_id}",
+        tags=["tasks"],
+        summary="单个队列任务",
+        response_class=Response,
+        responses={200: {"model": GET_MODELS["/api/tasks/{task_id}"]}},
+    )
     def task_item(task_id: str) -> Response:
         return call(f"/api/tasks/{task_id}", "tasks_item", task_id)
 
@@ -601,9 +617,9 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
         await run_in_threadpool(service.post, payload)
         return reply(service)
 
-    body_schema = {"requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object"}}}}}
     for paths, tag in ((ROBOT_POST, "robot"), (AGV_POST, "agv"), (QUEUE_POST, "tasks"), ({PREVIEW_STATE}, "preview")):
         for path in sorted(paths):
+            model, success = POST_MODELS[path]
             app.add_api_route(
                 path,
                 post_handler,
@@ -611,7 +627,8 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
                 tags=[tag],
                 summary=POST_SUMMARIES.get(path, f"POST {path}"),
                 response_class=Response,
-                openapi_extra=body_schema,
+                status_code=success,
+                openapi_extra={"requestBody": request_body(model)},
             )
 
     # ------------------------------------------------------------------ human preview

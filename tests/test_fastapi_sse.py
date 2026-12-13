@@ -165,11 +165,35 @@ class FastApiServerTests(unittest.TestCase):
 
     # ---- routes and security
     def test_openapi_lists_every_migrated_route(self):
-        paths = set(self.api("GET", "/openapi.json")[1]["paths"])
-        self.assertLessEqual(EXPECTED_PATHS, paths)
+        spec = self.api("GET", "/openapi.json")[1]
+        self.assertLessEqual(EXPECTED_PATHS, set(spec["paths"]))
         self.assertEqual(self.request("GET", "/docs")[0], 200)
-        post = self.api("GET", "/openapi.json")[1]["paths"]["/api/programs/start"]["post"]
-        self.assertIn("requestBody", post)
+
+        def names(path):
+            return [p["name"] for p in spec["paths"][path]["get"].get("parameters", [])]
+
+        self.assertEqual(names("/api/status"), ["poll", "include_plan_id", "connection_id"])
+        self.assertEqual(names("/api/agv/status"), ["poll", "connection_id"])
+
+        posts = [
+            (path, item["post"]) for path, item in spec["paths"].items() if path.startswith("/api/") and "post" in item
+        ]
+        legacy = [(p, op) for p, op in posts if not p.startswith("/api/v1/")]
+        self.assertEqual(len(legacy), 19)
+        for path, operation in legacy:
+            schema = operation["requestBody"]["content"]["application/json"]["schema"]
+            self.assertEqual(schema["type"], "object", path)
+            self.assertFalse(schema.get("additionalProperties", True), path)
+            if path not in ("/api/tasks/pause", "/api/tasks/resume"):
+                self.assertTrue(schema["properties"], path)
+        start = dict(posts)["/api/programs/start"]["requestBody"]["content"]["application/json"]
+        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 12)
+        self.assertEqual(start["example"]["program_id"], 3)
+        self.assertIn("202", dict(posts)["/api/tasks"]["responses"])
+
+        for path in ("/api/config", "/api/programs", "/api/tasks", "/api/agv/status", "/api/health"):
+            content = spec["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
+            self.assertIn("$ref", content["schema"], path)
 
     def test_cors_is_limited_to_the_model_api_and_controls_stay_same_origin(self):
         foreign = {"Origin": "http://model.example"}

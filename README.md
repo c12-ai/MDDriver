@@ -198,7 +198,7 @@ md_post /api/robot/control '{"connection_id":101,"confirmed":true,"action":"set_
 
 | 入口 | 说明 |
 | --- | --- |
-| `/docs`、`/openapi.json` | FastAPI 自动文档，列出 `/api/*` 与 `/api/v1/*` 的全部接口（旧的 `/api/*` 接口的请求体在文档中只标注为 JSON 对象，字段以本文上方各节为准）。 |
+| `/docs`、`/openapi.json` | FastAPI 自动文档，列出 `/api/*` 与 `/api/v1/*` 的全部接口，包含查询参数、请求体字段（类型、范围、示例）和响应字段。 |
 | `/api/v1/*` | 面向模型 / 下游服务的相机与视觉任务接口（本节） |
 | `/api/*`、`/tasks` | 机械臂 / AGV / 队列接口与人工工作台（上文） |
 | `/preview` | 人工看画面页面，默认关闭，见「人工预览开关」 |
