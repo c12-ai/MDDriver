@@ -73,6 +73,8 @@ class WorkflowExecution:
             workflow.observe_vehicle(vehicle)
             if not robot.safety_ok or not robot.remote or robot.fault or vehicle.emergency["active"]:
                 raise StartRejected("设备当前安全或远程状态不允许执行队列")
+            if workflow.navigation is not None and workflow.navigation.timed_out:
+                raise AgvRejected("上次 AGV 导航超时，请核对设备状态并点击「清空任务并恢复」")
             moving = (
                 robot.running
                 or robot.paused
@@ -194,7 +196,8 @@ class WorkflowExecution:
             else:
                 station_mismatch = False
             if monotonic() >= deadline:
-                raise TimeoutError(f"等待 AGV 到站超时{suffix}")
+                trip.timed_out = True
+                raise TimeoutError(f"等待 AGV 到站超时{suffix}，请核对设备状态并点击「清空任务并恢复」")
             sleep(0.5)
 
     def _move_managed(

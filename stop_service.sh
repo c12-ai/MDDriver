@@ -1,6 +1,12 @@
 #!/bin/bash
-# Stop the unified MDDriver service started by start_service.sh.
+# Stop the unified MDDriver service.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
+# Only manage the user unit belonging to this installation.
+if command -v systemctl >/dev/null 2>&1 &&
+   [ "$(systemctl --user show mddriver.service -p WorkingDirectory --value 2>/dev/null)" = "$PWD" ]; then
+    exec systemctl --user stop mddriver.service
+fi
+
 PID_FILE=$PWD/mddriver.pid
 
 if [ ! -f "$PID_FILE" ]; then

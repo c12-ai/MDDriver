@@ -2,6 +2,22 @@
 # Start the unified MDDriver service (flow API + Orbbec cameras) on port 8082.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 ROOT=$PWD
+# Only manage the user unit belonging to this installation.
+if command -v systemctl >/dev/null 2>&1 &&
+   [ "$(systemctl --user show mddriver.service -p WorkingDirectory --value 2>/dev/null)" = "$PWD" ]; then
+    systemctl --user start mddriver.service || exit 1
+    for _ in $(seq 1 30); do
+        if systemctl --user is-active --quiet mddriver.service &&
+           curl -fsS --max-time 1 -o /dev/null http://127.0.0.1:8082/api/health 2>/dev/null; then
+            echo "mddriver active (systemd, port 8082)"
+            exit 0
+        fi
+        sleep 0.5
+    done
+    echo "mddriver failed health check; check systemctl --user status mddriver.service" >&2
+    exit 1
+fi
+
 PID_FILE=$ROOT/mddriver.pid
 LOG_FILE=$ROOT/mddriver.log
 PORT=8082

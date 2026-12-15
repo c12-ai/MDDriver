@@ -6,8 +6,9 @@ from threading import Event, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from mddriver.agv import AgvConfig, AgvController, sdk_available
+from mddriver.agv import AgvConfig, AgvController, AgvRejected, sdk_available
 from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, Inputs, RobotConfig
+from mddriver.execution import WorkflowExecution
 from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
 from mddriver.web import DeviceService, WebServer
@@ -282,6 +283,29 @@ class WorkflowApiTests(unittest.TestCase):
         ])
         self.assertEqual([words[0] for addr, words in self.robot.model.writes if addr == 20], [4, 8])
 
+    def test_recover_stale_navigation_only_after_timeout_and_safe_confirmation(self):
+        runner = WorkflowExecution()
+        runner.server = self.server
+        workflow = self.server.workflow
+        trip = workflow.record_navigation("LM1", "LM4", (self.robot_revision, self.agv_revision), None)
+        self.assertEqual(self.recover([])[0], 409)
+        with patch("mddriver.execution.monotonic", side_effect=[0, 301]), self.assertRaises(TimeoutError):
+            runner._wait_for_arrival(trip)
+        with self.assertRaisesRegex(AgvRejected, "清空任务并恢复"):
+            runner._wait_for_previous_task()
+        with self.vehicle.model._lock:
+            self.vehicle.model.task_status = 2
+        self.assertEqual(self.recover([])[0], 409)
+        self.arrive("LM1")
+        self.assertEqual(self.recover(["stale"])[0], 409)
+        self.assertIs(workflow.navigation, trip)
+        writes = list(self.robot.model.write_log)
+        self.assertEqual(self.recover([])[0], 200)
+        self.assertIsNone(workflow.navigation)
+        self.assertTrue(workflow.needs_calibration)
+        runner._wait_for_previous_task()
+        self.assertEqual(self.robot.model.write_log, writes)
+
     def test_queue_waits_for_navigation_to_finish_before_starting_program(self):
         driving = self.enqueue("navigate", target_ids=["LM4"])
         program = self.enqueue("program", program_id=3, int2=2)
@@ -375,6 +399,19 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         self.assertEqual(result["int2"], 1)
         self.assertEqual(self.robot.model.holding_writes[24], (1, 0))
+
+    def test_water_plate_routes(self):
+        for program_id in (13, 14):
+            for invalid in (None, 11, 19):
+                self.assertEqual(self.start(program_id, invalid)[0], 400)
+        self.assertEqual(self.robot.model.write_log, [])
+        for program_id, number in ((13, 12), (7, 16), (14, 18), (3, 14)):
+            if program_id == 3:
+                self.arrive("LM4")
+            code, result = self.start(program_id, number)
+            self.assertEqual(code, 200, result)
+            self.assertEqual(self.robot.model.holding_writes[24], (number, 0))
+            self.wait_for_program()
 
     def test_reader_power_routes_to_lm1_before_running(self):
         self.arrive("LM4")
@@ -611,7 +648,7 @@ class WorkflowApiTests(unittest.TestCase):
         catalog = self.request("/api/programs")[1]
         programs = catalog["programs"]
         plates = self.request("/api/plates")[1]["plates"]
-        self.assertEqual([program["program_id"] for program in programs], list(range(1, 13)))
+        self.assertEqual([program["program_id"] for program in programs], list(range(1, 15)))
         self.assertEqual(programs[11]["int3_options"], [[1, "开关机拍照"], [2, "stage 放入检测拍照"]])
         self.assertEqual(programs[11]["int3_default"], 1)
         self.assertEqual(catalog["home"], {"kind": "home", "name": "回 Home", "station": "LM6"})
@@ -619,8 +656,8 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(programs[1]["int2_options"], [[0, "关机"], [1, "开机"]])
         self.assertEqual(programs[1]["int2_default"], 1)
         self.assertEqual([plate["int2"] for plate in plates], list(range(1, 19)))
-        self.assertEqual([plate["int2"] for plate in plates if plate["rz_rotation"]], [13, 15, 17])
-        self.assertIsNone(plates[-1]["name"])
+        self.assertEqual([plate["int2"] for plate in plates if plate["rz_rotation"]], list(range(12, 19)))
+        self.assertEqual([p["int2"] for p in plates if p["water"]], list(range(12, 19)))
         for invalid in (2, -1, True, "1"):
             self.assertEqual(self.start(2, invalid)[0], 400)
             self.assertEqual(self.request("/api/tasks", {

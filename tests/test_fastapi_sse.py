@@ -187,7 +187,10 @@ class FastApiServerTests(unittest.TestCase):
             if path not in ("/api/tasks/pause", "/api/tasks/resume"):
                 self.assertTrue(schema["properties"], path)
         start = dict(posts)["/api/programs/start"]["requestBody"]["content"]["application/json"]
-        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 12)
+        task = dict(posts)["/api/tasks"]["requestBody"]["content"]["application/json"]
+        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 14)
+        choices = task["schema"]["properties"]["program_id"]["anyOf"]
+        self.assertEqual([item["maximum"] for item in choices if item["type"] == "integer"], [14])
         self.assertEqual(start["example"]["program_id"], 3)
         self.assertIn("202", dict(posts)["/api/tasks"]["responses"])
 

@@ -27,6 +27,7 @@ class Navigation:
     connections: tuple[int, int]
     active_seen: bool = False
     cancelled: bool = False
+    timed_out: bool = False
 
 
 class Workflow:
@@ -60,12 +61,12 @@ class Workflow:
             if not moving and nav["task_status"] in TERMINAL_NAVIGATION and (trip.active_seen or arrived):
                 self.navigation = None
 
-    def require_vehicle_ready(self, vehicle: AgvStatus) -> None:
+    def require_vehicle_ready(self, vehicle: AgvStatus, *, recovering: bool = False) -> None:
         self.observe_vehicle(vehicle)
         if vehicle.emergency["active"]:
             raise AgvRejected("AGV 急停已激活")
         if (
-            self.navigation is not None
+            (self.navigation is not None and not (recovering and self.navigation.timed_out))
             or vehicle.navigation["task_status"] not in {0, *TERMINAL_NAVIGATION}
             or not vehicle.speed["is_stop"]
         ):
@@ -173,5 +174,7 @@ class Workflow:
         self.calibration_connection = None
 
     def record_recovery(self) -> None:
+        if self.navigation is not None and self.navigation.timed_out:
+            self.navigation = None
         self.invalidate_completion()
         self.needs_calibration = True

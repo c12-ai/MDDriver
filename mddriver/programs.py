@@ -29,9 +29,9 @@ PROGRAMS = {
     9: Program("从中转位取盘", "LM1", True),
     10: Program("将盘放回标准盘架", "LM4", True),
     11: Program("将盘从 stage 取出，按下盘上按钮后放回 stage", "LM1", True, "button"),
-    12: Program(
-        "视觉拍照检测", "LM1", int3_options=((1, "开关机拍照"), (2, "stage 放入检测拍照")), int3_default=1
-    ),
+    12: Program("视觉拍照检测", "LM1", int3_options=((1, "开关机拍照"), (2, "stage 放入检测拍照")), int3_default=1),
+    13: Program("放置水盘到 stage", "LM1", True, "water"),
+    14: Program("从 stage 取水盘", "LM1", True, "water"),
 }
 
 # Programs whose robot plan waits for a camera handshake; they run as `vision` tasks.
@@ -46,6 +46,7 @@ class Plate:
     rz_rotation: bool = False
     button: bool | None = False
     note: str | None = None
+    water: bool = False
 
 
 # Source: 测试盘统计-PDF.pdf, pp. 1–3. An empty source cell is represented by None.
@@ -61,13 +62,13 @@ PLATES = {
     9: Plate("FP plate"),
     10: Plate("UV plate"),
     11: Plate("SpectraTest ABS2 Validation plate"),
-    12: Plate(None, button=None, note="冷冻放置"),
-    13: Plate(None, rz_rotation=True, button=None),
-    14: Plate(None, button=None),
-    15: Plate(None, rz_rotation=True, button=None),
-    16: Plate(None, button=None),
-    17: Plate(None, rz_rotation=True, button=None),
-    18: Plate(None, button=None),
+    12: Plate("水盘", water=True, rz_rotation=True, button=None, note="冷冻放置"),
+    13: Plate("水盘", water=True, rz_rotation=True, button=None),
+    14: Plate("水盘", water=True, rz_rotation=True, button=None),
+    15: Plate("水盘", water=True, rz_rotation=True, button=None),
+    16: Plate("水盘", water=True, rz_rotation=True, button=None),
+    17: Plate("水盘", water=True, rz_rotation=True, button=None),
+    18: Plate("水盘", water=True, rz_rotation=True, button=None),
 }
 
 
@@ -86,7 +87,7 @@ def validate_int3(program: Program, int3: object) -> int | None:
 
 def validate_program(program_id: object, int2: object) -> tuple[Program, int | None]:
     if type(program_id) is not int or program_id not in PROGRAMS:
-        raise ValueError("program_id 必须是 1–12 的整数")
+        raise ValueError("program_id 必须是 1–14 的整数")
     program = PROGRAMS[program_id]
     if int2 is None:
         int2 = program.int2_default
@@ -98,6 +99,8 @@ def validate_program(program_id: object, int2: object) -> tuple[Program, int | N
         return program, None
     if type(int2) is not int or int2 not in PLATES:
         raise ValueError("int2 必须是测试盘序号 1–18")
+    if program.capability == "water" and not PLATES[int2].water:
+        raise ValueError("请指定水盘序号 12–18")
     if program.capability and getattr(PLATES[int2], program.capability) is not True:
         raise ValueError(f"测试盘 {int2} 在 PDF 中未标注支持程序 {program_id}")
     return program, int2

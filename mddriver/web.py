@@ -801,7 +801,7 @@ class DeviceService(WorkflowExecution):
                 if vehicle_status is None:
                     return
                 agv.feedback.save(vehicle_status)
-                workflow.require_vehicle_ready(AgvStatus(**vehicle_status))
+                workflow.require_vehicle_ready(AgvStatus(**vehicle_status), recovering=True)
                 arm_status = self._read_status(
                     arm.read_status if robot.session_connected else arm.connect, robot.feedback
                 )

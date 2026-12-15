@@ -74,9 +74,45 @@ curl -fsS "$MD_API/api/tasks"
 curl -fsS "$MD_API/api/tasks/<task_id>"
 ```
 
+### 水盘任务 API 调用示例
+
+先按「访问服务与查询状态」设置 `MD_API` 和 `md_post`，确认机械臂和 AGV 已连接、现场允许执行。以下示例通过 `POST /api/tasks` 提交 12 号水盘的任务。使用其他水盘时，将五条请求的 `int2` 统一改为对应盘号（12–18）。`program_id` 对应 `IntIn0`，`int2` 对应 `IntIn2`。MDDriver 根据程序选择 AGV 站点。
+
+**每次只提交一步。** HTTP `202 Accepted` 表示已入队。用 `GET` 轮询响应中的相对路径 `status_url`，确认 `task.state` 为 `completed` 且满足下一步工艺条件后再继续。若任务失败或队列暂停，先检查 `task.message` 和 `pause_reason`。
+
+**1. 从盘架取水盘（LM4）**
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":3,"int2":12}'
+```
+
+**2. 放置水盘到 Stage（LM1）**
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":13,"int2":12}'
+```
+
+**3. 从 Stage 取出水盘，绕 Rz 旋转 180° 后放回 Stage（LM1）**
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":7,"int2":12}'
+```
+
+**4. 从 Stage 取水盘（LM1）**
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":14,"int2":12}'
+```
+
+**5. 将水盘放回盘架（LM4）**
+
+```bash
+md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":10,"int2":12}'
+```
+
 ### 清空等待任务并恢复控制
 
-出现「控制结果未确认」时，先在现场核对机械臂控制输入、盘的位置和两台设备是否停稳，再在 `/tasks` 的「任务队列」点击「清空任务并恢复」。恢复时读取实时反馈，要求机械臂处于远程模式、无故障、无急停且无程序运行或暂停。AGV 须结束导航、停稳、定位有效且无急停。若现场确有设备故障，先在设备端处理。
+出现「控制结果未确认」或 AGV 到站超时时，先在现场核对机械臂控制输入、盘的位置和两台设备是否停稳，再在 `/tasks` 的「任务队列」点击「清空任务并恢复」。恢复时读取实时反馈，要求机械臂处于远程模式、无故障、无急停且无程序运行或暂停。AGV 须结束导航、停稳、定位有效且无急停。若现场确有设备故障，先在设备端处理。
 
 API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connection_id` 取两个设备配置的当前版本。`expected_order` 使用 `GET /api/tasks` 返回的完整等待 ID 顺序，队列空时传 `[]`。
 
@@ -102,8 +138,10 @@ API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connect
 | 10 | 将盘放回标准盘架 | LM4 |
 | 11 | 从 stage 取盘，按下盘上按钮后放回 | LM1 |
 | 12 | 视觉拍照检测（`int3`：1 开关机拍照，2 stage 放入检测拍照） | LM1 |
+| 13 | 放置水盘到 stage | LM1 |
+| 14 | 从 stage 取水盘 | LM1 |
 
-`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（13、15、17 号盘），程序 11 检查按钮能力（1、2 号盘）。程序 12 不使用盘号，用 `int3`（`IntIn3`，HR 26–27）选择拍照类型，默认 1。程序 11、12 需要相机握手，请通过 `/api/v1/vision-tasks` 提交（见「下游调用指南」）。`POST /api/tasks` 与 `POST /api/programs/start` 可附带可选的 `force_calibration: true`，强制本次启动写 `BitIn12=true`（AGV 移动后的首次启动总会自动标定）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
+`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（12–18 号水盘，mduser 现场也允许 1–11 号盘旋转），程序 11 检查按钮能力（1、2 号盘）。程序 13、14 必须传入 12–18 的水盘号，取架上水盘复用程序 3，旋转复用程序 7。程序 12 不使用盘号，用 `int3`（`IntIn3`，HR 26–27）选择拍照类型，默认 1。程序 11、12 需要相机握手，请通过 `/api/v1/vision-tasks` 提交（见「下游调用指南」）。`POST /api/tasks` 与 `POST /api/programs/start` 可附带可选的 `force_calibration: true`，强制本次启动写 `BitIn12=true`（AGV 移动后的首次启动总会自动标定）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
 
 确认现场允许关机后，可通过以下请求登记关机任务。在手动任务页选择程序 2 后，也可从「电源操作」选择开机或关机。
 
@@ -203,7 +241,7 @@ md_post /api/robot/control '{"connection_id":101,"confirmed":true,"action":"set_
 | `/api/*`、`/tasks` | 机械臂 / AGV / 队列接口与人工工作台（上文） |
 | `/preview` | 人工看画面页面，默认关闭，见「人工预览开关」 |
 
-Orin 部署目录为 `/home/mduser/MDDriver`，访问地址 `http://192.168.12.205:8082`（有线 `http://192.168.1.105:8082`）。启停：`./start_service.sh`、`./stop_service.sh`（日志 `mddriver.log`）。手动启动：
+Orin 部署目录为 `/home/mduser/MDDriver`，访问地址 `http://192.168.12.205:8082`（有线 `http://192.168.1.105:8082`）。启停：`./start_service.sh`、`./stop_service.sh`。若用户级 `mddriver.service` 的工作目录与脚本目录一致，脚本通过 systemd 启停，重复启动保留当前进程。独立部署继续使用 `mddriver.pid` 和 `mddriver.log`。手动启动：
 
 ```bash
 python -m mddriver --managed-api --listen 0.0.0.0 --port 8082 \

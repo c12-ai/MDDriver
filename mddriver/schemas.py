@@ -135,8 +135,15 @@ class ProgramStartRequest(Doc):
     )
     connection_id: int = ConnectionId
     confirmed: bool = Confirmed
-    program_id: int = Field(..., ge=1, le=12, description="程序 ID：1 IDLE、2 电源、3–11 取放盘、12 视觉拍照。")
-    int2: int | None = Field(None, description="程序 2：0 关机 / 1 开机（默认 1）；程序 3–11：盘号 1–18。")
+    program_id: int = Field(
+        ...,
+        ge=1,
+        le=14,
+        description="程序 ID：1 IDLE、2 电源、3–11 取放盘、12 视觉拍照、13 放水盘到 Stage、14 从 Stage 取水盘。",
+    )
+    int2: int | None = Field(
+        None, description="程序 2：0 关机 / 1 开机（默认 1）；程序 3–11：盘号 1–18；程序 13、14：水盘号 12–18。"
+    )
     int3: int | None = Field(None, description="程序 12：1 开关机拍照（默认）/ 2 stage 放入检测。")
     force_calibration: bool = Field(False, description="强制本次启动写 BitIn12=true（力控标定）。")
 
@@ -221,8 +228,8 @@ class QueueTaskSubmitRequest(Doc):
     kind: Literal["program", "home", "navigate", "vision"] = Field(..., description="任务类型。")
     confirmed: bool = Confirmed
     request_id: str | None = Field(None, min_length=1, max_length=128, description="幂等重试 ID。")
-    program_id: int | None = Field(None, ge=1, le=12, description="program / vision：程序 ID（vision 为 11 或 12）。")
-    int2: int | None = Field(None, description="程序 2：0/1；程序 3–11：盘号 1–18。")
+    program_id: int | None = Field(None, ge=1, le=14, description="program / vision：程序 ID（vision 为 11 或 12）。")
+    int2: int | None = Field(None, description="程序 2：0/1；程序 3–11：盘号 1–18；程序 13、14：水盘号 12–18。")
     int3: int | None = Field(None, description="程序 12：1 或 2。")
     force_calibration: bool | None = Field(None, description="强制力控标定。")
     target_ids: list[str] | None = Field(None, min_length=1, max_length=16, description="navigate：目标站点。")
@@ -324,6 +331,7 @@ class PlateInfo(Reply):
     long_edge_flip: bool
     short_edge_flip: bool
     rz_rotation: bool
+    water: bool
     button: bool | None
     note: str | None
 
