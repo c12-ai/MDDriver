@@ -55,6 +55,8 @@ CORS_EXPOSE = "X-Timestamp-Ms, X-Capture-Id, X-Frame-Count, X-Camera, X-Capture-
 DENIED_GET = "请从允许的网段访问服务的监听地址"
 DENIED_POST = "操作请求必须来自允许的网段和来源"
 POST_SUMMARIES = {
+    "/api/connection/save": "保存已验证的机械臂地址和端口",
+    "/api/agv/connection/save": "保存已验证的 AGV 地址和端口",
     "/api/connection": "切换或建立机械臂连接",
     "/api/settings": "热更新机械臂运行参数",
     "/api/disconnect": "断开机械臂会话",

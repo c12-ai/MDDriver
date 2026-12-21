@@ -25,10 +25,27 @@
 
     <section class="device-grid" aria-label="设备状态">
       <article class="card device-card">
-        <div class="device-title"><h2>机械臂</h2><button id="robot-connect" class="button refresh-button" type="button" disabled>连接</button></div>
+        <div class="device-title"><h2>机械臂</h2><span id="robot-session" class="session-state">读取中</span></div>
         <p id="robot-endpoint" class="endpoint">读取地址中</p>
         <p id="robot-state" class="device-feedback">读取状态中</p>
         <p id="robot-note" class="device-note"></p>
+        <form id="robot-endpoint-form" class="endpoint-form" aria-label="机械臂连接管理">
+          <details>
+            <summary>IP 和端口设置</summary>
+            <div class="endpoint-fields">
+              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" required disabled></label>
+              <label>Modbus TCP端口<input name="port" type="number" min="1" max="65535" required disabled></label>
+            </div>
+          </details>
+          <div class="queue-actions">
+            <button id="robot-connect" class="button refresh-button" type="submit" disabled>连接</button>
+            <button id="robot-reconnect" class="button refresh-button" type="button" hidden>重新连接</button>
+            <button id="robot-disconnect" class="button refresh-button" type="button" hidden>断开连接</button>
+            <button id="robot-save" class="button refresh-button" type="button" disabled>保存配置</button>
+          </div>
+          <p id="robot-hint" class="device-note"></p>
+          <p id="robot-result" class="endpoint-result" role="status"></p>
+        </form>
         <form id="robot-control-form" class="robot-controls" aria-label="机械臂控制" aria-describedby="robot-control-hint">
           <div class="queue-actions">
             <button id="robot-pause" class="button refresh-button" type="button" disabled>暂停程序</button>
@@ -48,10 +65,31 @@
         </form>
       </article>
       <article class="card device-card">
-        <div class="device-title"><h2>AGV</h2><button id="agv-connect" class="button refresh-button" type="button" disabled>连接</button></div>
+        <div class="device-title"><h2>AGV</h2><span id="agv-session" class="session-state">读取中</span></div>
         <p id="agv-endpoint" class="endpoint">读取地址中</p>
         <p id="agv-state" class="device-feedback">读取状态中</p>
         <p id="agv-note" class="device-note"></p>
+        <form id="agv-endpoint-form" class="endpoint-form" aria-label="AGV连接管理">
+          <details>
+            <summary>IP 和端口设置</summary>
+            <div class="endpoint-fields">
+              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" maxlength="15" autocomplete="off" required disabled></label>
+              <label>状态端口<input name="status_port" type="number" min="1" max="65535" required disabled></label>
+              <label>控制端口<input name="control_port" type="number" min="1" max="65535" required disabled></label>
+              <label>导航端口<input name="navigation_port" type="number" min="1" max="65535" required disabled></label>
+              <label>配置端口<input name="config_port" type="number" min="1" max="65535" required disabled></label>
+              <label>操作端口<input name="operation_port" type="number" min="1" max="65535" required disabled></label>
+            </div>
+          </details>
+          <div class="queue-actions">
+            <button id="agv-connect" class="button refresh-button" type="submit" disabled>连接</button>
+            <button id="agv-reconnect" class="button refresh-button" type="button" hidden>重新连接</button>
+            <button id="agv-disconnect" class="button refresh-button" type="button" hidden>断开连接</button>
+            <button id="agv-save" class="button refresh-button" type="button" disabled>保存配置</button>
+          </div>
+          <p id="agv-hint" class="device-note"></p>
+          <p id="agv-result" class="endpoint-result" role="status"></p>
+        </form>
       </article>
       <article class="card device-card preview-card">
         <div class="device-title"><h2>人工视频预览</h2><button id="preview-toggle" class="button refresh-button" type="button" disabled>开启预览</button></div>

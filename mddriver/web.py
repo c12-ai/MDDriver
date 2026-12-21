@@ -35,6 +35,7 @@ from .config import (
     parse_route_items,
     parse_write_item,
 )
+from .endpoints import save_endpoint
 from .events import EventBus
 from .execution import WorkflowExecution
 from .modbus import ModbusError
@@ -63,11 +64,12 @@ ROBOT_POST = {
     "/api/write",
     "/api/programs/start",
     "/api/connection",
+    "/api/connection/save",
     "/api/settings",
     "/api/disconnect",
     "/api/robot/control",
 }
-AGV_POST = {"/api/agv/connection", "/api/agv/settings", "/api/agv/disconnect", "/api/agv/navigate", "/api/agv/control"}
+AGV_POST = {"/api/agv/connection/save", "/api/agv/connection", "/api/agv/settings", "/api/agv/disconnect", "/api/agv/navigate", "/api/agv/control"}
 AGV_NAVIGATION_CONTROLS = ("pause", "resume", "cancel")
 DIRECT_TASKS = {"/api/programs/start", "/api/agv/navigate"}
 QUEUE_POST = {
@@ -230,6 +232,8 @@ class MDDriverRuntime:
         agv_controller: AgvController | None = None,
         can_configure_agv: bool = True,
         managed: bool = False,
+        robot_path: Path | None = None,
+        agv_path: Path | None = None,
         listen: str = "127.0.0.1",
         lan_network: IPv4Network | None = None,
         camera_hub: CameraHubProtocol | None = None,
@@ -241,6 +245,8 @@ class MDDriverRuntime:
             raise ValueError("指定局域网地址时须配置访问网段，全部接口监听须启用流程 API")
         self.listen = listen
         self.managed = managed
+        self.robot_path = robot_path if managed and can_configure else None
+        self.agv_path = agv_path if managed and can_configure_agv else None
         self.lan_network = lan_network
         self.camera_hub = camera_hub
         self.events = EventBus()
@@ -345,11 +351,20 @@ class MDDriverRuntime:
     def _publish_vision(self, view: dict) -> None:
         self.events.publish("vision_task", view)
 
+    def endpoint_config(self, connection: Connection | AgvConnection) -> dict:
+        if isinstance(connection, AgvConnection):
+            config = connection.settings(can_configure=self.can_configure_agv)
+            config["can_save_endpoint"] = self.agv_path is not None
+        else:
+            config = connection.settings(can_configure=self.can_configure)
+            config["can_save_endpoint"] = self.robot_path is not None
+            if self.workflow is not None:
+                config.update(manual_write_allowed=False, program_api=True)
+        return config
+
     def robot_push(self) -> dict:
         connection = self.connection
-        config = connection.settings(can_configure=self.can_configure)
-        if self.workflow is not None:
-            config.update(manual_write_allowed=False, program_api=True)
+        config = self.endpoint_config(connection)
         feedback = connection.feedback
         status = feedback.for_request(True) if connection.session_connected else None
         sample = None
@@ -377,7 +392,7 @@ class MDDriverRuntime:
                 "sampled_at": feedback.sampled_at,
             }
         return {
-            "config": connection.settings(can_configure=self.can_configure_agv),
+            "config": self.endpoint_config(connection),
             "sample": sample,
             "error": feedback.error,
         }
@@ -537,13 +552,10 @@ class DeviceService(WorkflowExecution):
         self._json(HTTPStatus.OK, catalog)
 
     def plates(self) -> None:
-        self._json(HTTPStatus.OK, {"plates": [{"int2": key, **asdict(plate)} for key, plate in PLATES.items()]})
+        self._json(HTTPStatus.OK, {"plates": [{"int2": key, "standard": plate.standard, **asdict(plate)} for key, plate in PLATES.items()]})
 
     def robot_config(self) -> None:
-        settings = self.server.connection.settings(can_configure=self.server.can_configure)
-        if self.server.workflow is not None:
-            settings.update(manual_write_allowed=False, program_api=True)
-        self._json(HTTPStatus.OK, settings)
+        self._json(HTTPStatus.OK, self.server.endpoint_config(self.server.connection))
 
     def robot_status(self, query: str) -> None:
         if query == "":
@@ -567,7 +579,7 @@ class DeviceService(WorkflowExecution):
             self._get_status(include_plan_id=parsed["include_plan_id"] == ["1"], poll_revision=int(revision[0]))
 
     def agv_config(self) -> None:
-        self._json(HTTPStatus.OK, self.server.agv_connection.settings(can_configure=self.server.can_configure_agv))
+        self._json(HTTPStatus.OK, self.server.endpoint_config(self.server.agv_connection))
 
     def agv_status(self, query: str) -> None:
         if query == "":
@@ -705,6 +717,9 @@ class DeviceService(WorkflowExecution):
             self._handle_task_queue(payload)
             return
 
+        if self.path.endswith("/connection") and type(payload.get("reconnect", False)) is not bool:
+            self._error(HTTPStatus.BAD_REQUEST, "reconnect 必须是布尔值")
+            return
         handle = self._handle_agv_post if self.path in AGV_POST else self._handle_robot_post
         if self.path == "/api/robot/control" and payload.get("action") == "resume":
             # AGV navigation and recovery use the same AGV-then-robot lock order.
@@ -729,7 +744,7 @@ class DeviceService(WorkflowExecution):
                     self._report_task = True
                     self._task_progress("正在检查导航所需的设备状态")
                     self._navigate_managed(self.server.agv_connection, payload)
-                else:
+                elif self.path == "/api/agv/control" or self._connection_change_allowed():
                     handle(payload)
             finally:
                 if self._report_task:
@@ -742,6 +757,50 @@ class DeviceService(WorkflowExecution):
             task = self.server.task_report
             message = f"已有任务处理中。{task.message}" if task and task.http_status is None else "已有设备命令执行中"
             self._error(HTTPStatus.CONFLICT, message)
+
+    def _connection_change_allowed(self) -> bool:
+        # The workflow lock serializes requests with the worker. Direct starts
+        # release it before motion ends, so also check the devices themselves.
+        server = self.server
+        workflow = server.workflow
+        error = self._agv_error if self.path in AGV_POST else self._error
+        if server.task_queue is not None and server.task_queue.has_active:
+            error(HTTPStatus.CONFLICT, "任务执行中，连接配置已锁定")
+            return False
+        try:
+            if server.connection.session_connected:
+                with server.operation:
+                    robot = server.connection.controller.read_status()
+                if robot.running or robot.paused:
+                    raise StartRejected("机械臂程序运行或暂停中，连接配置已锁定")
+            if server.agv_connection.session_connected:
+                vehicle = self._workflow_agv_status()
+                workflow.observe_vehicle(vehicle)
+                if not vehicle.speed["is_stop"] or vehicle.navigation["task_status"] not in (0, 4, 5, 6):
+                    raise AgvRejected("AGV 正在移动或导航，连接配置已锁定")
+            if workflow.navigation is not None:
+                raise AgvRejected("导航尚未结束，请先核对并恢复任务")
+        except (StartRejected, AgvRejected, ModbusError, AgvError) as exc:
+            error(HTTPStatus.CONFLICT, str(exc))
+            return False
+        return True
+
+    def _save_endpoint(self, connection: Connection | AgvConnection, payload: dict) -> None:
+        robot = isinstance(connection, Connection)
+        path = self.server.robot_path if robot else self.server.agv_path
+        error = self._error if robot else self._agv_error
+        if set(payload) != {"connection_id"}:
+            error(HTTPStatus.BAD_REQUEST, "仅允许保存当前已验证的连接，请只传 connection_id")
+            return
+        if path is None or not connection.session_connected:
+            error(HTTPStatus.CONFLICT, "请先连接设备，并确认服务已指定对应的启动配置文件")
+            return
+        try:
+            save_endpoint(path, connection.controller.config)
+        except (ValueError, OSError):
+            error(HTTPStatus.CONFLICT, "未能保存配置，请检查启动文件格式及写入权限")
+            return
+        self._json(HTTPStatus.OK, {"ok": True, "connection_id": connection.id})
 
     def _handle_task_queue(self, payload: dict) -> None:
         queue = self.server.task_queue
@@ -850,6 +909,8 @@ class DeviceService(WorkflowExecution):
                 self._robot_control(connection, payload)
             elif self.path == "/api/settings":
                 self._update_settings(connection, payload)
+            elif self.path == "/api/connection/save":
+                self._save_endpoint(connection, payload)
             elif self.path == "/api/disconnect":
                 self._disconnect(connection)
             else:
@@ -944,6 +1005,8 @@ class DeviceService(WorkflowExecution):
             config = replace(config, exclusive_control_word=False)
         if controller is not None and same_endpoint:
             candidate = controller
+            if payload.get("reconnect") is True:
+                candidate.disconnect()
             status = self._read_status(lambda: candidate.connect(config), previous.feedback)
         else:
             candidate = RobotController(config)
@@ -962,7 +1025,7 @@ class DeviceService(WorkflowExecution):
             HTTPStatus.OK,
             {
                 "ok": True,
-                "config": connection.settings(can_configure=True),
+                "config": self.server.endpoint_config(connection),
                 "status": connection.feedback.for_request(include_plan_id),
                 "sampled_at": connection.feedback.sampled_at,
             },
@@ -1014,7 +1077,7 @@ class DeviceService(WorkflowExecution):
             HTTPStatus.OK,
             {
                 "ok": True,
-                "config": connection.settings(can_configure=True),
+                "config": self.server.endpoint_config(connection),
                 "status": (connection.feedback.for_request(include_plan_id) if status is not None else None),
                 "sampled_at": connection.feedback.sampled_at,
             },
@@ -1027,7 +1090,7 @@ class DeviceService(WorkflowExecution):
         self.server.connection = connection
         self._json(
             HTTPStatus.OK,
-            {"ok": True, "config": connection.settings(can_configure=self.server.can_configure), "status": None},
+            {"ok": True, "config": self.server.endpoint_config(connection), "status": None},
         )
 
     def _start(self, connection: Connection, payload: dict) -> None:
@@ -1253,6 +1316,8 @@ class DeviceService(WorkflowExecution):
                 self._agv_switch_connection(connection, payload)
             elif self.path == "/api/agv/settings":
                 self._agv_update_settings(connection, payload)
+            elif self.path == "/api/agv/connection/save":
+                self._save_endpoint(connection, payload)
             elif self.path == "/api/agv/disconnect":
                 self._agv_disconnect(connection)
             elif self.path == "/api/agv/navigate":
@@ -1302,6 +1367,8 @@ class DeviceService(WorkflowExecution):
             return
         if controller is not None and same_transport:
             candidate = controller
+            if payload.get("reconnect") is True:
+                candidate.disconnect()
             status = self._read_agv_status(lambda: candidate.connect(config), previous.feedback)
         else:
             candidate = AgvController(config)
@@ -1320,7 +1387,7 @@ class DeviceService(WorkflowExecution):
             HTTPStatus.OK,
             {
                 "ok": True,
-                "config": connection.settings(can_configure=True),
+                "config": self.server.endpoint_config(connection),
                 "status": status,
                 "sampled_at": connection.feedback.sampled_at,
             },
@@ -1346,7 +1413,7 @@ class DeviceService(WorkflowExecution):
 
         connection = AgvConnection(previous.id + 1, controller, previous.feedback)
         self.server.agv_connection = connection
-        self._json(HTTPStatus.OK, {"ok": True, "config": connection.settings(can_configure=True)})
+        self._json(HTTPStatus.OK, {"ok": True, "config": self.server.endpoint_config(connection)})
 
     def _agv_disconnect(self, connection: AgvConnection) -> None:
         if connection.controller is not None:
@@ -1357,7 +1424,7 @@ class DeviceService(WorkflowExecution):
             HTTPStatus.OK,
             {
                 "ok": True,
-                "config": next_connection.settings(can_configure=self.server.can_configure_agv),
+                "config": self.server.endpoint_config(next_connection),
                 "status": None,
             },
         )

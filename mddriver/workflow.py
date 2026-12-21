@@ -1,6 +1,8 @@
 """Coordinate program starts and AGV navigation on the same equipment."""
 
+import logging
 from dataclasses import dataclass
+from logging.handlers import RotatingFileHandler
 
 from .agv import AgvRejected, AgvStatus
 from .config import WriteItem, io_index_to_address
@@ -10,6 +12,12 @@ from .robot import RobotStatus, StartRejected
 IDLE_PROGRAM = 1
 ACTIVE_NAVIGATION = {1, 2, 3}
 TERMINAL_NAVIGATION = {4, 5, 6}
+
+
+LOG = logging.getLogger(__name__)
+_handler = RotatingFileHandler("mddriver-agv.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8", delay=True)
+_handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+LOG.addHandler(_handler)
 
 
 class WorkflowUnknown(Exception):
@@ -61,17 +69,29 @@ class Workflow:
             if not moving and nav["task_status"] in TERMINAL_NAVIGATION and (trip.active_seen or arrived):
                 self.navigation = None
 
+    def log_vehicle(self, event: str, vehicle: AgvStatus) -> None:
+        trip = self.navigation
+        LOG.warning(
+            "AGV %s station=%s target=%s status=%s speed=%s emergency=%s location=%s pending=%s timed_out=%s",
+            event, vehicle.pose["current_station"], vehicle.navigation["target_id"],
+            vehicle.navigation["task_status"], vehicle.speed, vehicle.emergency["active"],
+            vehicle.location_status, trip.target if trip else None, trip.timed_out if trip else None,
+        )
+
     def require_vehicle_ready(self, vehicle: AgvStatus, *, recovering: bool = False) -> None:
         self.observe_vehicle(vehicle)
         if vehicle.emergency["active"]:
+            self.log_vehicle("AGV 急停已激活", vehicle)
             raise AgvRejected("AGV 急停已激活")
         if (
             (self.navigation is not None and not (recovering and self.navigation.timed_out))
             or vehicle.navigation["task_status"] not in {0, *TERMINAL_NAVIGATION}
             or not vehicle.speed["is_stop"]
         ):
+            self.log_vehicle("AGV 未确认停止，或仍有未结束的导航任务", vehicle)
             raise AgvRejected("AGV 未确认停止，或仍有未结束的导航任务")
         if vehicle.location_status not in {1, 3}:
+            self.log_vehicle("AGV 定位未确认", vehicle)
             raise AgvRejected("AGV 定位未确认")
 
     def force_calibration(self) -> None:

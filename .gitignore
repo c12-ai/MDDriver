@@ -12,3 +12,4 @@ runtime/
 cameras.json
 mddriver.pid
 mddriver.log
+mddriver-agv.log*

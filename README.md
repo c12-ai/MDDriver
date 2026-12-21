@@ -141,7 +141,17 @@ API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connect
 | 13 | 放置水盘到 stage | LM1 |
 | 14 | 从 stage 取水盘 | LM1 |
 
-`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11 的 `int2` 必填，使用 1–18 的盘号。程序 6 检查长边翻转能力（1、2、3 号盘），程序 7 检查 Rz 旋转能力（12–18 号水盘，mduser 现场也允许 1–11 号盘旋转），程序 11 检查按钮能力（1、2 号盘）。程序 13、14 必须传入 12–18 的水盘号，取架上水盘复用程序 3，旋转复用程序 7。程序 12 不使用盘号，用 `int3`（`IntIn3`，HR 26–27）选择拍照类型，默认 1。程序 11、12 需要相机握手，请通过 `/api/v1/vision-tasks` 提交（见「下游调用指南」）。`POST /api/tasks` 与 `POST /api/programs/start` 可附带可选的 `force_calibration: true`，强制本次启动写 `BitIn12=true`（AGV 移动后的首次启动总会自动标定）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
+`program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11、13、14 必须传入盘号。任务页和 API 使用相同的盘号限制。
+
+| 程序 ID | 操作 | 允许的 `int2` |
+|---|---|---|
+| 3、7、10 | 盘架取盘、Rz 旋转、放回盘架 | 1–18 |
+| 4、5、8、9 | 经过中转位取放盘 | 1–11（仅标准盘） |
+| 6 | 长边翻转 | 1–3 |
+| 11 | 按盘上按钮 | 1–2 |
+| 13、14 | 水盘放入 Stage、从 Stage 取出 | 12–18（仅水盘） |
+
+程序 12 不使用盘号，用 `int3`（`IntIn3`，HR 26–27）选择拍照类型，默认 1。程序 11、12 需要相机握手，请通过 `/api/v1/vision-tasks` 提交（见「下游调用指南」）。`POST /api/tasks` 与 `POST /api/programs/start` 可附带可选的 `force_calibration: true`，强制本次启动写 `BitIn12=true`（AGV 移动后的首次启动总会自动标定）。用 `/api/plates` 获取可用能力。[测试盘统计 PDF](<测试盘统计-PDF.pdf>)
 
 确认现场允许关机后，可通过以下请求登记关机任务。在手动任务页选择程序 2 后，也可从「电源操作」选择开机或关机。
 
@@ -158,7 +168,15 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
 
 ### 设备连接、设置与直接下发
 
-使用 `/api/config` 或 `/api/agv/config` 返回的整数 `connection_id` 作为对应设备的版本号。连接、设置和断开成功后，使用响应中的 `config.connection_id` 发下一次请求。版本不匹配时返回 409，重新读取对应配置。API 修改即时生效，若要在重启后继续使用，更新启动时加载的 `robot.local.toml` 或 `agv.local.toml`。
+使用 `/api/config` 或 `/api/agv/config` 返回的整数 `connection_id` 作为对应设备的版本号。连接、设置和断开成功后，使用响应中的 `config.connection_id` 发下一次请求。版本不匹配时返回 409，重新读取对应配置。连接参数默认仅在本次运行期间生效。
+
+在 `/tasks` 的机械臂或 AGV 卡片中展开「IP 和端口设置」。
+
+1. 已连接时先点「断开连接」，编辑 IPv4 和端口。若只想重建同一地址的 TCP 会话，直接点「重新连接」。
+2. 点「连接」，确认卡片显示已连接且反馈正常。连接失败时按卡片提示修正参数。
+3. 点「保存配置」，将当前已验证的地址和端口写入服务启动时指定的 TOML。重启后保留地址，仍需手动连接。未指定启动文件时不能保存。
+
+更换机械臂 IP 或端口后，控制字独占会关闭，保存时也不会继承旧设备的独占授权。请重新核对 I/O 和控制字独占设置。任务执行、机械臂程序暂停或 AGV 移动、导航期间，页面和服务端均会锁定连接变更。
 
 下面的 `101`、`102` 是示例版本。执行前替换为实际版本，并核对地址及参数。
 
@@ -166,6 +184,7 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
 | --- | --- |
 | `POST /api/connection` | `{"connection_id":101,"host":"192.168.1.199","port":502}`，可选 `unit_id`。建立连接或切换地址。 |
 | `POST /api/agv/connection` | `{"connection_id":102,"host":"192.168.1.110"}`，可选 `status_port`、`control_port`、`navigation_port`、`config_port`、`operation_port`。 |
+| `POST /api/connection/save`、`POST /api/agv/connection/save` | 仅传当前设备的 `{"connection_id":101}`，保存前需已连接且配置返回 `can_save_endpoint: true`。重建连接时向相应的 `/connection` 请求增加 `"reconnect":true`。 |
 | `POST /api/settings` | `{"connection_id":101,"exclusive_control_word":true}`。首次部署或更换机械臂地址后，先核对 I/O 绑定与控制字独占，再按需启用。 |
 | `POST /api/agv/settings` | `{"connection_id":102,"stations":["LM1","LM4","LM6"]}`。提交完整常用站点列表。 |
 | `POST /api/disconnect`、`POST /api/agv/disconnect` | `{"connection_id":101}` 或 `{"connection_id":102}`，使用对应设备版本。 |
@@ -311,7 +330,7 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 | --- | --- | --- |
 | `confirmed` | `true`（必填） | 确认现场允许执行 |
 | `program_id` | `11` 或 `12`（必填） | 程序 |
-| `int2` | 1–18 | 程序 11 的盘号（必填）；程序 12 不接受 |
+| `int2` | 1–2 | 程序 11 的盘号（必填）；程序 12 不接受 |
 | `int3` | `1` / `2` | 程序 12：`1` 开关机拍照（默认），`2` stage 放入检测拍照 |
 | `force_calibration` | 布尔，默认 `false` | 在已标定的 `LM1` 也强制本次启动写 `BitIn12=True`。**AGV 每移动一次后，下一个程序启动时总会自动标定一次**，与此参数无关 |
 | `request_id` | 1–128 字符 | 幂等重试：相同 `request_id` 和参数返回原任务，参数不同返回 409 |

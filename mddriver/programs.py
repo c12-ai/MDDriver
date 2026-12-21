@@ -21,12 +21,12 @@ PROGRAMS = {
     1: Program("IDLE"),
     2: Program("酶标仪电源", "LM1", int2_options=((0, "关机"), (1, "开机")), int2_default=1),
     3: Program("从标准盘架取盘", "LM4", True),
-    4: Program("将盘放入中转位", "LM1", True),
-    5: Program("将盘从中转位放入酶标仪 stage", "LM1", True),
+    4: Program("将盘放入中转位", "LM1", True, "standard"),
+    5: Program("将盘从中转位放入酶标仪 stage", "LM1", True, "standard"),
     6: Program("将盘从 stage 取出，翻转 180° 至 bottom 后放回 stage", "LM1", True, "long_edge_flip"),
     7: Program("将盘从 stage 取出，绕 Rz 旋转 180° 后放回 stage", "LM1", True, "rz_rotation"),
-    8: Program("将标准盘从 stage 取出放入中转位", "LM1", True),
-    9: Program("从中转位取盘", "LM1", True),
+    8: Program("将标准盘从 stage 取出放入中转位", "LM1", True, "standard"),
+    9: Program("从中转位取盘", "LM1", True, "standard"),
     10: Program("将盘放回标准盘架", "LM4", True),
     11: Program("将盘从 stage 取出，按下盘上按钮后放回 stage", "LM1", True, "button"),
     12: Program("视觉拍照检测", "LM1", int3_options=((1, "开关机拍照"), (2, "stage 放入检测拍照")), int3_default=1),
@@ -43,10 +43,14 @@ class Plate:
     name: str | None
     long_edge_flip: bool = False
     short_edge_flip: bool = False
-    rz_rotation: bool = False
+    rz_rotation: bool = True
     button: bool | None = False
     note: str | None = None
     water: bool = False
+
+    @property
+    def standard(self) -> bool:
+        return not self.water
 
 
 # Source: 测试盘统计-PDF.pdf, pp. 1–3. An empty source cell is represented by None.
@@ -62,13 +66,13 @@ PLATES = {
     9: Plate("FP plate"),
     10: Plate("UV plate"),
     11: Plate("SpectraTest ABS2 Validation plate"),
-    12: Plate("水盘", water=True, rz_rotation=True, button=None, note="冷冻放置"),
-    13: Plate("水盘", water=True, rz_rotation=True, button=None),
-    14: Plate("水盘", water=True, rz_rotation=True, button=None),
-    15: Plate("水盘", water=True, rz_rotation=True, button=None),
-    16: Plate("水盘", water=True, rz_rotation=True, button=None),
-    17: Plate("水盘", water=True, rz_rotation=True, button=None),
-    18: Plate("水盘", water=True, rz_rotation=True, button=None),
+    12: Plate("水盘", water=True, button=None, note="冷冻放置"),
+    13: Plate("水盘", water=True, button=None),
+    14: Plate("水盘", water=True, button=None),
+    15: Plate("水盘", water=True, button=None),
+    16: Plate("水盘", water=True, button=None),
+    17: Plate("水盘", water=True, button=None),
+    18: Plate("水盘", water=True, button=None),
 }
 
 
@@ -80,7 +84,7 @@ def validate_int3(program: Program, int3: object) -> int | None:
     if int3 is None:
         int3 = program.int3_default
     if type(int3) is not int or int3 not in dict(program.int3_options):
-        labels = "、".join(f"{value}（{name}）" for value, name in program.int3_options)
+        labels = "、".join(f"{value}({name})" for value, name in program.int3_options)
         raise ValueError(f"int3 必须是 {labels}")
     return int3
 
@@ -99,6 +103,8 @@ def validate_program(program_id: object, int2: object) -> tuple[Program, int | N
         return program, None
     if type(int2) is not int or int2 not in PLATES:
         raise ValueError("int2 必须是测试盘序号 1–18")
+    if program.capability == "standard" and not PLATES[int2].standard:
+        raise ValueError(f"程序 {program_id} 仅支持 1–11 号标准盘，不支持水盘")
     if program.capability == "water" and not PLATES[int2].water:
         raise ValueError("请指定水盘序号 12–18")
     if program.capability and getattr(PLATES[int2], program.capability) is not True:

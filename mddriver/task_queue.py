@@ -243,6 +243,11 @@ class TaskQueue:
         self._worker.start()
 
     @property
+    def has_active(self) -> bool:
+        with self._condition:
+            return self._active is not None
+
+    @property
     def has_tasks(self) -> bool:
         with self._condition:
             return self._active is not None or bool(self._pending)

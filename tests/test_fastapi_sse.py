@@ -4,14 +4,16 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep, time
 from unittest.mock import patch
 
 from mddriver import agv as agv_module, cameras
-from mddriver.agv import AgvConfig, AgvController
+from mddriver.agv import AgvConfig, AgvController, load_agv_config
 from mddriver.cameras import CameraHub, Frame, encode_frame
-from mddriver.config import Inputs, RobotConfig
+from mddriver.config import Inputs, RobotConfig, load_robot_config
 from mddriver.robot import RobotController
 from mddriver.vision import CaptureStore
 from mddriver.web import WebServer
@@ -179,7 +181,9 @@ class FastApiServerTests(unittest.TestCase):
             (path, item["post"]) for path, item in spec["paths"].items() if path.startswith("/api/") and "post" in item
         ]
         legacy = [(p, op) for p, op in posts if not p.startswith("/api/v1/")]
-        self.assertEqual(len(legacy), 19)
+        self.assertEqual(len(legacy), 21)
+        for path in ("/api/connection/save", "/api/agv/connection/save"):
+            self.assertIn(path, dict(legacy))
         for path, operation in legacy:
             schema = operation["requestBody"]["content"]["application/json"]["schema"]
             self.assertEqual(schema["type"], "object", path)
@@ -197,6 +201,75 @@ class FastApiServerTests(unittest.TestCase):
         for path in ("/api/config", "/api/programs", "/api/tasks", "/api/agv/status", "/api/health"):
             content = spec["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
             self.assertIn("$ref", content["schema"], path)
+
+    def test_verified_endpoints_persist_with_mapping_and_stale_save_rejected(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        for name, prefix in (("robot", "/api"), ("agv", "/api/agv")):
+            path = folder / f"{name}.toml"
+            if name == "robot":
+                example = (Path(__file__).resolve().parents[1] / "robot.example.toml").read_text()
+                path.write_text(example.replace("exclusive_control_word = false", "exclusive_control_word = true # original"))
+            else:
+                path.write_text('host = "127.0.0.2" # original\nstations = ["LM1", "LM4"]\n')
+            original = path.read_bytes()
+            save = prefix + "/connection/save"
+            revision = self.api("GET", prefix + "/config")[1]["connection_id"]
+            body = {"connection_id": revision}
+            self.assertEqual(self.api("POST", save, body)[0], 409)
+            setattr(self.server, name + "_path", path)
+            self.assertTrue(self.api("GET", prefix + "/config")[1]["can_save_endpoint"])
+            self.assertEqual(self.api("POST", save, {**body, "host": "127.0.0.3"})[0], 400)
+            code, data = self.api("POST", prefix + "/connection", {**body, "host": "127.0.0.1", "reconnect": True})
+            self.assertEqual(code, 200, data)
+            self.assertEqual(self.api("POST", save, body)[0], 409)
+            self.assertEqual(path.read_bytes(), original)
+            body = {"connection_id": data["config"]["connection_id"]}
+            self.assertEqual(self.api("POST", save, body)[0], 200)
+            self.assertIn("# original", path.read_text())
+            if name == "robot":
+                saved = load_robot_config(path)
+                self.assertEqual(saved.port, self.robot.port)
+                self.assertFalse(saved.exclusive_control_word)
+                self.assertEqual(saved.inputs.start, 0)
+            else:
+                saved = load_agv_config(path)
+                self.assertEqual(saved.stations, ("LM1", "LM4"))
+                for key, value in self.vehicle.ports.items():
+                    self.assertEqual(getattr(saved, key), value)
+            self.assertEqual(saved.host, "127.0.0.1")
+            code, data = self.api("POST", prefix + "/disconnect", body)
+            self.assertEqual(code, 200, data)
+            self.assertEqual(self.api("POST", save, {"connection_id": data["config"]["connection_id"]})[0], 409)
+
+    def test_direct_running_program_blocks_connection_changes_on_both_devices(self):
+        revision = self.api("GET", "/api/config")[1]["connection_id"]
+        code, data = self.api("POST", "/api/programs/start", {
+            "confirmed": True, "connection_id": revision, "program_id": 4, "int2": 1,
+        })
+        self.assertEqual(code, 200, data)
+        self.wait_plan(4)
+        for prefix in ("/api", "/api/agv"):
+            version = self.api("GET", prefix + "/config")[1]["connection_id"]
+            for path in ("/disconnect", "/connection", "/settings", "/connection/save"):
+                code, data = self.api("POST", prefix + path, {"connection_id": version})
+                self.assertEqual(code, 409, data)
+                self.assertIn("锁定", data["message"])
+            self.assertTrue(self.api("GET", prefix + "/config")[1]["session_connected"])
+
+    def test_navigation_locks_both_devices_and_bad_config_is_preserved(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "agv.toml"
+        path.write_text("invalid = [")
+        self.server.agv_path = path
+        body = {"connection_id": self.api("GET", "/api/agv/config")[1]["connection_id"]}
+        self.assertEqual(self.api("POST", "/api/agv/connection/save", body)[0], 409)
+        self.assertEqual(path.read_text(), "invalid = [")
+        with self.vehicle.model._lock:
+            self.vehicle.model.task_status = 2
+        for prefix in ("/api", "/api/agv"):
+            revision = self.api("GET", prefix + "/config")[1]["connection_id"]
+            code, data = self.api("POST", prefix + "/disconnect", {"connection_id": revision})
+            self.assertEqual(code, 409, data)
+            self.assertIn("导航", data["message"])
 
     def test_cors_is_limited_to_the_model_api_and_controls_stay_same_origin(self):
         foreign = {"Origin": "http://model.example"}

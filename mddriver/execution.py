@@ -33,7 +33,7 @@ class WorkflowExecution:
         validated_int3 = validate_int3(program, int3)
         assert type(program_id) is int
         self._require_start_connection(self.server.connection)
-        vehicle = self._workflow_agv_status()
+        vehicle = self._preflight_vehicle(f"程序 {program_id} 预检")
         robot = self._workflow_robot_status()
         workflow.require_vehicle_ready(vehicle)
         workflow.require_robot_stopped(robot)
@@ -50,7 +50,7 @@ class WorkflowExecution:
     def _execute_navigation(
         self, targets: tuple[str, ...], payload: dict, *, allow_same_station: bool = False
     ) -> tuple[dict, Navigation | None]:
-        vehicle = self._workflow_agv_status()
+        vehicle = self._preflight_vehicle("导航预检")
         robot = self._workflow_robot_status()
         if targets == (vehicle.pose["current_station"],):
             if not allow_same_station:
@@ -88,6 +88,7 @@ class WorkflowExecution:
                 return
             self._task_progress("等待上一个任务完成")
             if monotonic() >= deadline:
+                workflow.log_vehicle("等待上一个任务完成超时", vehicle)
                 raise TimeoutError("等待上一个任务完成超时")
             sleep(0.5)
 
@@ -116,7 +117,7 @@ class WorkflowExecution:
         self._check_execution_open()
         connection = self.server.connection
         controller = self._require_start_connection(connection)
-        vehicle = self._workflow_agv_status()
+        vehicle = self._preflight_vehicle(f"程序 {program_id} 下发前")
         with self.server.operation:
             self._check_robot_stop(controller)
             self._robot_stop_count = controller.stop_count
@@ -197,6 +198,7 @@ class WorkflowExecution:
                 station_mismatch = False
             if monotonic() >= deadline:
                 trip.timed_out = True
+                workflow.log_vehicle("等待到站超时", vehicle)
                 raise TimeoutError(f"等待 AGV 到站超时{suffix}，请核对设备状态并点击「清空任务并恢复」")
             sleep(0.5)
 
@@ -247,6 +249,54 @@ class WorkflowExecution:
                 raise
             trip = workflow.record_navigation(source, targets[-1], connection, result.get("status"))
         return result, trip
+
+    def _preflight_vehicle(self, stage: str) -> AgvStatus:
+        workflow = self.server.workflow
+        assert workflow is not None
+        connections = self._workflow_connection()
+        vehicle = self._workflow_agv_status()
+        if vehicle.speed["is_stop"]:
+            return vehicle
+
+        # Preserve movement invalidation even when the stop flag recovers.
+        workflow.observe_vehicle(vehicle)
+        identity = (vehicle.info["amr_id"], vehicle.info["current_map"], vehicle.pose["current_station"])
+        navigation = (vehicle.navigation["task_status"], vehicle.navigation["target_id"])
+        stable = 0
+        for attempt in range(5):
+            workflow.log_vehicle(f"{stage} 停稳复核 {attempt}", vehicle)
+            if (
+                workflow.navigation is not None
+                or navigation[0] not in {0, 4}
+                or vehicle.emergency["active"]
+                or vehicle.location_status not in {1, 3}
+                or any(vehicle.speed[key] != 0 for key in ("vx", "vy", "w"))
+            ):
+                workflow.require_vehicle_ready(vehicle)
+                raise AgvRejected("AGV 停稳复核期间速度非零")
+            position = (vehicle.info["amr_id"], vehicle.info["current_map"], vehicle.pose["current_station"])
+            if position != identity or navigation != (
+                vehicle.navigation["task_status"], vehicle.navigation["target_id"]
+            ):
+                raise AgvRejected("AGV 停稳复核期间位置或导航状态变化")
+            stable = stable + 1 if vehicle.speed["is_stop"] else 0
+            if stable == 2:
+                workflow.log_vehicle(f"{stage} 连续两次停稳，复核通过", vehicle)
+                return vehicle
+            if attempt == 4:
+                break
+            sleep(0.2)
+            self._check_execution_open()
+            try:
+                vehicle = self._workflow_agv_status()
+            except Exception:
+                workflow.log_vehicle(f"{stage} 复核读取失败，上次反馈", vehicle)
+                raise
+            if self._workflow_connection() != connections:
+                raise AgvRejected("AGV 停稳复核期间设备连接变化")
+            workflow.observe_vehicle(vehicle)
+        workflow.log_vehicle(f"{stage} 停稳复核未通过", vehicle)
+        raise AgvRejected("AGV 未连续两次确认停稳，请核对设备状态")
 
     def _workflow_agv_status(self) -> AgvStatus:
         connection = self.server.agv_connection

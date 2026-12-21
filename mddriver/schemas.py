@@ -58,6 +58,7 @@ class RobotConnectionRequest(Doc):
         extra="forbid", json_schema_extra={"examples": [{"connection_id": 101, "host": "192.168.1.199", "port": 502}]}
     )
     connection_id: int = ConnectionId
+    reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")
     host: str = Field(..., description="机械臂 IPv4 地址。")
     port: int = Field(502, ge=1, le=65535, description="Modbus TCP 端口。")
     unit_id: int | None = Field(None, ge=1, le=255, description="Unit ID。")
@@ -98,6 +99,10 @@ class DisconnectRequest(Doc):
     connection_id: int = ConnectionId
 
 
+class SaveEndpointRequest(DisconnectRequest):
+    """将已连接设备的地址和端口写入启动配置。"""
+
+
 class RobotDirectStartRequest(Doc):
     """按路由值直接启动机械臂（仅非流程模式）。route_value 与 routes 二选一。"""
 
@@ -126,6 +131,12 @@ class RobotWriteRequest(Doc):
     label: str | None = Field(None, max_length=40, description="备注名称。")
 
 
+PROGRAM_INT2 = (
+    "程序 2：0 关机 / 1 开机（默认 1）；程序 3、7、10：1–18；程序 4、5、8、9：标准盘 1–11；"
+    "程序 6：1–3；程序 11：1–2；程序 13、14：水盘 12–18。"
+)
+
+
 class ProgramStartRequest(Doc):
     """联锁下发机械臂程序：按需先 IDLE 并导航到程序所需站点，再启动。"""
 
@@ -141,9 +152,7 @@ class ProgramStartRequest(Doc):
         le=14,
         description="程序 ID：1 IDLE、2 电源、3–11 取放盘、12 视觉拍照、13 放水盘到 Stage、14 从 Stage 取水盘。",
     )
-    int2: int | None = Field(
-        None, description="程序 2：0 关机 / 1 开机（默认 1）；程序 3–11：盘号 1–18；程序 13、14：水盘号 12–18。"
-    )
+    int2: int | None = Field(None, description=PROGRAM_INT2)
     int3: int | None = Field(None, description="程序 12：1 开关机拍照（默认）/ 2 stage 放入检测。")
     force_calibration: bool = Field(False, description="强制本次启动写 BitIn12=true（力控标定）。")
 
@@ -169,6 +178,7 @@ class AgvConnectionRequest(Doc):
         extra="forbid", json_schema_extra={"examples": [{"connection_id": 102, "host": "192.168.1.110"}]}
     )
     connection_id: int = ConnectionId
+    reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")
     host: str = Field(..., description="AGV IPv4 地址。")
     status_port: int = Field(19204, ge=1, le=65535)
     control_port: int = Field(19205, ge=1, le=65535)
@@ -229,7 +239,7 @@ class QueueTaskSubmitRequest(Doc):
     confirmed: bool = Confirmed
     request_id: str | None = Field(None, min_length=1, max_length=128, description="幂等重试 ID。")
     program_id: int | None = Field(None, ge=1, le=14, description="program / vision：程序 ID（vision 为 11 或 12）。")
-    int2: int | None = Field(None, description="程序 2：0/1；程序 3–11：盘号 1–18；程序 13、14：水盘号 12–18。")
+    int2: int | None = Field(None, description=PROGRAM_INT2)
     int3: int | None = Field(None, description="程序 12：1 或 2。")
     force_calibration: bool | None = Field(None, description="强制力控标定。")
     target_ids: list[str] | None = Field(None, min_length=1, max_length=16, description="navigate：目标站点。")
@@ -332,6 +342,7 @@ class PlateInfo(Reply):
     short_edge_flip: bool
     rz_rotation: bool
     water: bool
+    standard: bool
     button: bool | None
     note: str | None
 
@@ -343,6 +354,7 @@ class PlatesResponse(Reply):
 class RobotConfigResponse(Reply):
     connection_id: int
     can_configure: bool
+    can_save_endpoint: bool
     can_reconfigure: bool
     mode: str
     session_connected: bool
@@ -373,6 +385,7 @@ class AgvConfigResponse(Reply):
     connection_id: int
     sdk_available: bool
     can_configure: bool
+    can_save_endpoint: bool
     mode: str
     session_connected: bool
     supports_status_poll: bool
@@ -470,6 +483,7 @@ GET_MODELS: dict[str, type[BaseModel]] = {
 POST_MODELS: dict[str, tuple[type[BaseModel], int]] = {
     "/api/connection": (RobotConnectionRequest, 200),
     "/api/settings": (RobotSettingsRequest, 200),
+    "/api/connection/save": (SaveEndpointRequest, 200),
     "/api/disconnect": (DisconnectRequest, 200),
     "/api/start": (RobotDirectStartRequest, 200),
     "/api/write": (RobotWriteRequest, 200),
@@ -477,6 +491,7 @@ POST_MODELS: dict[str, tuple[type[BaseModel], int]] = {
     "/api/robot/control": (RobotControlRequest, 200),
     "/api/agv/connection": (AgvConnectionRequest, 200),
     "/api/agv/settings": (AgvSettingsRequest, 200),
+    "/api/agv/connection/save": (SaveEndpointRequest, 200),
     "/api/agv/disconnect": (DisconnectRequest, 200),
     "/api/agv/navigate": (AgvNavigateRequest, 200),
     "/api/agv/control": (AgvControlRequest, 200),

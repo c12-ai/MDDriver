@@ -223,14 +223,88 @@ function describeAgv(status) {
   return `${site || '站点未知'} · ${status.navigation.task_status_text} · ${status.speed.is_stop ? '已停止' : '移动中'}`;
 }
 
+function renderEndpoint(name, device) {
+  const { config, error, fresh } = device;
+  const form = byId(`${name}-endpoint-form`);
+  const connected = Boolean(config?.session_connected);
+  const editable = config?.can_configure && config.can_reconfigure !== false;
+  const arm = robot.fresh && robot.sample.status;
+  const vehicle = agv.fresh && agv.sample.status;
+  const busy = queue?.active || serverTask?.http_status === null || arm?.running || arm?.paused ||
+    (vehicle && (!vehicle.speed.is_stop || ![0, 4, 5, 6].includes(vehicle.navigation.task_status)));
+  const locked = pending || !config || Boolean(busy);
+  const session = byId(`${name}-session`);
+  session.dataset.state = error ? 'error' : fresh ? 'online' : 'offline';
+  session.textContent = error ? '反馈异常' : !config ? '读取中' : connected ? '已连接' : '未连接';
+  const reset = config && form.dataset.revision !== String(config.connection_id);
+  for (const input of form.querySelectorAll('input')) {
+    if (reset) input.value = config[input.name] ?? '';
+    input.disabled = locked || connected || !editable;
+  }
+  if (reset) {
+    form.dataset.revision = String(config.connection_id);
+    byId(`${name}-result`).textContent = '';
+    if (!config.host) form.querySelector('details').open = true;
+  }
+  const connect = byId(`${name}-connect`);
+  connect.hidden = connected;
+  connect.disabled = locked || !editable || (name === 'agv' && !config.sdk_available);
+  for (const action of ['disconnect', 'reconnect']) {
+    const button = byId(`${name}-${action}`);
+    button.hidden = !connected;
+    button.disabled = locked || (action === 'reconnect' && !editable);
+  }
+  byId(`${name}-save`).disabled = locked || !connected || !fresh || !config?.can_save_endpoint;
+  byId(`${name}-hint`).textContent = busy ? '任务执行或设备运动中，连接设置已锁定。'
+    : !config ? '' : !editable ? '当前设备禁止更改连接，请核对设备状态。'
+    : !config.can_save_endpoint ? '未指定启动配置文件，仅可临时连接。'
+    : connected ? '修改地址前请先断开。保存后重启仍使用当前地址。'
+    : '连接验证通过后可保存配置。';
+}
+
+async function manageEndpoint(name, device, action) {
+  if (pending || !device.config) return;
+  const form = byId(`${name}-endpoint-form`);
+  const result = byId(`${name}-result`);
+  const body = { connection_id: device.config.connection_id };
+  if (action === 'connect') {
+    for (const input of form.querySelectorAll('input')) {
+      body[input.name] = input.name === 'host' ? input.value.trim() : input.valueAsNumber;
+    }
+  } else if (action === 'reconnect') {
+    body.host = device.config.host;
+    body.reconnect = true;
+  }
+  const route = { connect: 'connection', reconnect: 'connection', disconnect: 'disconnect', save: 'connection/save' };
+  const done = { connect: '连接已验证', reconnect: '已重新建立连接', disconnect: '已断开连接', save: '已保存到启动配置，重启后生效' };
+  pending = true;
+  result.dataset.state = 'pending';
+  result.textContent = action === 'save' ? '正在保存配置…' : '正在处理连接…';
+  render();
+  let message;
+  let success = false;
+  try {
+    const { code, data } = await request(`${device.path}/${route[action]}`, body);
+    success = code === 200 && data.ok;
+    message = success ? done[action] : data.message || `请求失败（HTTP ${code}）`;
+  } catch {
+    message = '未收到响应，请刷新状态并核对当前连接。';
+  } finally {
+    if (refreshing) await refreshing;
+    await refresh();
+    pending = false;
+    render();
+    result.dataset.state = success ? 'online' : 'error';
+    result.textContent = message;
+  }
+}
+
 function renderDevice(name, device, describe, warning) {
   const { config, sample, fresh, error } = device;
   const state = byId(`${name}-state`);
   const note = byId(`${name}-note`);
-  const connect = byId(`${name}-connect`);
+  renderEndpoint(name, device);
   byId(`${name}-endpoint`).textContent = config?.endpoint || '尚未配置地址';
-  connect.hidden = config?.session_connected === true;
-  connect.disabled = pending || !config?.host || (name === 'agv' && !config.sdk_available);
   state.dataset.state = fresh ? (warning(sample.status) ? 'warning' : 'ready') : 'unknown';
   state.textContent = fresh ? describe(sample.status) : (error || config?.session_connected ? '当前状态未知' : '未连接');
   if (!fresh && sample?.sampled_at) {
@@ -591,10 +665,15 @@ byId('queue-recover').addEventListener('click', () => {
   }, '正在核对设备反馈并恢复控制…');
 });
 for (const [name, device] of Object.entries(devices)) {
-  byId(`${name}-connect`).addEventListener('click', () => {
-    const { host, connection_id } = device.config;
-    submit(`${device.path}/connection`, { host, connection_id }, '正在建立设备连接…');
+  const form = byId(`${name}-endpoint-form`);
+  form.addEventListener('invalid', () => { form.querySelector('details').open = true; }, true);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!byId(`${name}-connect`).disabled && !device.config?.session_connected) manageEndpoint(name, device, 'connect');
   });
+  for (const action of ['reconnect', 'disconnect', 'save']) {
+    byId(`${name}-${action}`).addEventListener('click', () => manageEndpoint(name, device, action));
+  }
 }
 byId('preview-toggle').addEventListener('click', () => {
   if (!preview.state || byId('preview-toggle').disabled) return;

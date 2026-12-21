@@ -10,6 +10,7 @@ from mddriver.agv import AgvConfig, AgvController, AgvRejected, sdk_available
 from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, Inputs, RobotConfig
 from mddriver.execution import WorkflowExecution
 from mddriver.modbus import ModbusClient, ModbusError
+from mddriver.programs import validate_program
 from mddriver.robot import RobotController
 from mddriver.web import DeviceService, WebServer
 from tests.modbus_peer import FlexivSimulator
@@ -644,6 +645,37 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(code, 200, response)
         self.assertTrue(response["bool12"])
 
+    def test_plate_catalog_matches_program_validation(self):
+        programs = self.request("/api/programs")[1]["programs"]
+        plates = self.request("/api/plates")[1]["plates"]
+        for ids, allowed in (
+            ((3, 7, 10), range(1, 19)),
+            ((4, 5, 8, 9), range(1, 12)),
+            ((6,), range(1, 4)),
+            ((11,), range(1, 3)),
+            ((13, 14), range(12, 19)),
+        ):
+            for program_id in ids:
+                capability = programs[program_id - 1]["capability"]
+                options = [p["int2"] for p in plates if not capability or p[capability] is True]
+                self.assertEqual(options, list(allowed), program_id)
+                for number in range(1, 19):
+                    with self.subTest(program_id=program_id, number=number):
+                        if number in allowed:
+                            self.assertEqual(validate_program(program_id, number)[1], number)
+                        else:
+                            with self.assertRaises(ValueError):
+                                validate_program(program_id, number)
+
+    def test_transfer_rejects_water_before_dispatch(self):
+        for program_id in (4, 5, 8, 9):
+            for number in range(12, 19):
+                self.assertEqual(self.start(program_id, number)[0], 400)
+                body = {"kind": "program", "confirmed": True, "program_id": program_id, "int2": number}
+                self.assertEqual(self.request("/api/tasks", body)[0], 400)
+        self.assertEqual(self.robot.model.write_log, [])
+        self.assertEqual(self.vehicle.model.commands, [])
+
     def test_catalog_and_program_guards(self):
         catalog = self.request("/api/programs")[1]
         programs = catalog["programs"]
@@ -656,7 +688,7 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(programs[1]["int2_options"], [[0, "关机"], [1, "开机"]])
         self.assertEqual(programs[1]["int2_default"], 1)
         self.assertEqual([plate["int2"] for plate in plates], list(range(1, 19)))
-        self.assertEqual([plate["int2"] for plate in plates if plate["rz_rotation"]], list(range(12, 19)))
+        self.assertEqual([plate["int2"] for plate in plates if plate["rz_rotation"]], list(range(1, 19)))
         self.assertEqual([p["int2"] for p in plates if p["water"]], list(range(12, 19)))
         for invalid in (2, -1, True, "1"):
             self.assertEqual(self.start(2, invalid)[0], 400)
