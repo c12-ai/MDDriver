@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest.mock import patch
 
-from mddriver.config import Inputs, Outputs, load_robot_config, parse_robot_connection
+from mddriver.config import Inputs, Outputs, RobotConfig, load_robot_config, parse_robot_connection
 from mddriver.modbus import ModbusClient, ModbusError, ModbusResponseError
 from mddriver.web import WebServer
 from tests.modbus_peer import FlexivSimulator
@@ -19,6 +19,8 @@ class InputIntegerBaseTests(unittest.TestCase):
     def test_toml_example_uses_fixed_v2_int_base(self):
         example = Path(__file__).resolve().parents[1] / "robot.example.toml"
         config = load_robot_config(example)
+        self.assertEqual(config.host, "192.168.0.145")
+        self.assertEqual(RobotConfig().host, config.host)
         self.assertEqual((config.input_int_base, config.route_address), (20, 26))
         original = example.read_text()
         with TemporaryDirectory() as directory:

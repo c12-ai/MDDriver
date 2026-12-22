@@ -10,6 +10,7 @@ from tests.modbus_peer import FlexivSimulator
 
 def make_controller(simulator, route_index=3):
     config = RobotConfig(
+        host="127.0.0.1",
         port=simulator.port,
         plan_id=11,
         route_index=route_index,
@@ -35,7 +36,7 @@ class StartupTests(unittest.TestCase):
                 simulator.model.plan_id = 0x12345
                 simulator.model.program_request = True
                 simulator.model.motor_on = True
-                config = RobotConfig(port=simulator.port, outputs=outputs)
+                config = RobotConfig(host="127.0.0.1", port=simulator.port, outputs=outputs)
                 status = RobotController(config).read_status()
 
                 self.assertTrue(status.safety_ok)
@@ -84,7 +85,7 @@ class StartupTests(unittest.TestCase):
 
     def test_unconfirmed_word_ownership_rejects_direct_start(self):
         with FlexivSimulator() as simulator:
-            controller = RobotController(RobotConfig(port=simulator.port))
+            controller = RobotController(RobotConfig(host="127.0.0.1", port=simulator.port))
             result = controller.start(3)
             self.assertEqual(result["outcome"], "rejected", result)
             self.assertEqual(simulator.model.write_log, [])

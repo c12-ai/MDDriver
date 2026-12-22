@@ -26,7 +26,9 @@ class WorkflowApiTests(unittest.TestCase):
             route_index=2, run_seconds=0.4, inputs=inputs, plans_without_route=(1, 2),
         ))
         self.vehicle = self.enterContext(SeerSimulator())
-        config = RobotConfig(port=self.robot.port, route_index=2, inputs=inputs, exclusive_control_word=True)
+        config = RobotConfig(
+            host="127.0.0.1", port=self.robot.port, route_index=2, inputs=inputs, exclusive_control_word=True
+        )
         agv_config = AgvConfig(host="127.0.0.1", **self.vehicle.ports)
         self.server = self.enterContext(WebServer(
             0, RobotController(config), allow_start=True,

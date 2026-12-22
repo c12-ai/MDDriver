@@ -100,7 +100,9 @@ class FastApiServerTests(unittest.TestCase):
         )
         self.vehicle = self.enterContext(SeerSimulator())
         self.hub = FakeCameraHub()
-        config = RobotConfig(port=self.robot.port, route_index=2, inputs=inputs, exclusive_control_word=True)
+        config = RobotConfig(
+            host="127.0.0.1", port=self.robot.port, route_index=2, inputs=inputs, exclusive_control_word=True
+        )
         self.server = self.enterContext(
             WebServer(
                 0,

@@ -55,7 +55,7 @@ class RobotConnectionRequest(Doc):
     """建立机械臂 Modbus TCP 连接或切换地址（已连接时须先断开才能换地址）。"""
 
     model_config = ConfigDict(
-        extra="forbid", json_schema_extra={"examples": [{"connection_id": 101, "host": "192.168.1.199", "port": 502}]}
+        extra="forbid", json_schema_extra={"examples": [{"connection_id": 101, "host": "192.168.0.145", "port": 502}]}
     )
     connection_id: int = ConnectionId
     reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")
@@ -175,7 +175,7 @@ class AgvConnectionRequest(Doc):
     """建立 AGV（SEER）5 通道连接或切换地址。"""
 
     model_config = ConfigDict(
-        extra="forbid", json_schema_extra={"examples": [{"connection_id": 102, "host": "192.168.1.110"}]}
+        extra="forbid", json_schema_extra={"examples": [{"connection_id": 102, "host": "192.168.0.144"}]}
     )
     connection_id: int = ConnectionId
     reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")

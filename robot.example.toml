@@ -1,6 +1,6 @@
 # 按 flexiv_modbusTcp-IO_v2.0.0_2026-05-11.xlsx（New GPIO Protocol v2.0）。真机需要按 Elements 的实际值逐项核对。
 # v2.0.0 中 BitIn0–255 固定写 HR 4–19，IntIn0 固定写 HR 20–21，IntIn3 固定写 HR 26–27。
-host = "192.168.1.199"
+host = "192.168.0.145"
 port = 502
 unit_id = 1
 plan_id = 1

@@ -54,7 +54,7 @@ class Outputs:
 
 @dataclass(frozen=True)
 class RobotConfig:
-    host: str = "127.0.0.1"
+    host: str = "192.168.0.145"
     port: int = 502
     unit_id: int = 1
     plan_id: int = 1

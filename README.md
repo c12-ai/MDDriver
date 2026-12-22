@@ -192,8 +192,8 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
 
 | 请求 | JSON 请求体或字段 |
 | --- | --- |
-| `POST /api/connection` | `{"connection_id":101,"host":"192.168.1.199","port":502}`，可选 `unit_id`。建立连接或切换地址。 |
-| `POST /api/agv/connection` | `{"connection_id":102,"host":"192.168.1.110"}`，可选 `status_port`、`control_port`、`navigation_port`、`config_port`、`operation_port`。 |
+| `POST /api/connection` | `{"connection_id":101,"host":"192.168.0.145","port":502}`，可选 `unit_id`。建立连接或切换地址。 |
+| `POST /api/agv/connection` | `{"connection_id":102,"host":"192.168.0.144"}`，可选 `status_port`、`control_port`、`navigation_port`、`config_port`、`operation_port`。 |
 | `POST /api/connection/save`、`POST /api/agv/connection/save` | 仅传当前设备的 `{"connection_id":101}`，保存前需已连接且配置返回 `can_save_endpoint: true`。重建连接时向相应的 `/connection` 请求增加 `"reconnect":true`。 |
 | `POST /api/settings` | `{"connection_id":101,"exclusive_control_word":true}`。首次部署或更换机械臂地址后，先核对 I/O 绑定与控制字独占，再按需启用。 |
 | `POST /api/agv/settings` | `{"connection_id":102,"stations":["LM1","LM4","LM6"]}`。提交完整常用站点列表。 |

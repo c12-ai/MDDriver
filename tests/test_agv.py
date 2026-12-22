@@ -22,7 +22,8 @@ class AgvConfigTests(unittest.TestCase):
     def test_load_example_toml(self):
         example = Path(__file__).resolve().parents[1] / "agv.example.toml"
         config = load_agv_config(example)
-        self.assertEqual(config.host, "192.168.1.110")
+        self.assertEqual(config.host, "192.168.0.144")
+        self.assertEqual(AgvConfig().host, config.host)
         self.assertEqual(config.status_port, 19204)
         self.assertEqual(config.navigation_port, 19206)
         self.assertEqual(config.stations, ("LM1", "LM2", "AP1"))
