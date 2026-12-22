@@ -1,0 +1,17 @@
+# 仅作为 Modbus TCP 客户端。按实际电批或外部转换器填写，不在 MDDriver 中配置串口。
+host = "127.0.0.1"
+port = 502
+unit = 1
+database = "e350.sqlite3"
+
+# 仅此电脑可修改连接、采集站号和操作电批。默认使用工控机本机。
+operator_ip = "127.0.0.1"
+manual = false
+# 真机权限默认关闭。可从本机工作台设置，也可核对下列三项限值后手动配置并改为 true。
+# 扭矩为 N·m，字符串，最多三位小数。转速为 rpm，整数。以下数值仅用于展示格式。
+# torque_min_nm = "0.100"
+# torque_max_nm = "1.000"
+# max_rpm = 500
+
+# 本机管理员删除历史另需在服务环境中配置独立凭据。这里只填环境变量名。
+# admin_key_env = "MDDRIVER_E350_ADMIN_KEY"

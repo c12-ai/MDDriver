@@ -130,12 +130,18 @@ class VisionRun:
     decisions: list[dict[str, Any]] = field(default_factory=list)
     verdict: str | None = None
     updated_at: float = field(default_factory=time)
+    callback_url: str | None = None
+    deadline: float = 0
+    cutoff: float = 0
+    receipts: dict[int, dict] = field(default_factory=dict)
+    accepted: dict[int, dict] = field(default_factory=dict)
 
 
 class VisionCoordinator:
     """State shared between the queue worker (robot side) and the API (model side)."""
 
-    def __init__(self, on_change: Callable[[dict[str, Any]], None] | None = None) -> None:
+    def __init__(self, on_change: Callable[[dict[str, Any]], None] | None = None, webhooks=None) -> None:
+        self.webhooks = webhooks
         self._cond = Condition()
         self._runs: OrderedDict[str, VisionRun] = OrderedDict()
         self.captures = CaptureStore()
@@ -146,9 +152,19 @@ class VisionCoordinator:
             self.on_change(snapshot)
 
     # ---- robot side
-    def register(self, task_id: str, parameters: dict[str, Any]) -> None:
+    def _callback(self, run, event):
+        if not run.callback_url:
+            return
+        data = {"stage": run.stage, "attempt": run.attempt, "capture_seq": run.capture_seq}
+        deadline = None
+        if run.awaiting and event:
+            data.update(current_capture=run.captures[-1], allowed_actions=run.awaiting["allowed"])
+            deadline = run.deadline
+        self.webhooks.emit(run.task_id, run.callback_url, event, data, deadline)
+
+    def register(self, task_id: str, parameters: dict[str, Any], callback_url=None) -> None:
         with self._cond:
-            run = self._runs[task_id] = VisionRun(task_id, dict(parameters))
+            run = self._runs[task_id] = VisionRun(task_id, dict(parameters), callback_url=callback_url)
             while len(self._runs) > MAX_RUNS:
                 oldest = next((k for k, item in self._runs.items() if item.stage in TERMINAL_STATES), None)
                 if oldest is None:
@@ -170,6 +186,8 @@ class VisionCoordinator:
             run.stage, run.message, run.updated_at = stage, message, time()
             for name, value in fields.items():
                 setattr(run, name, value)
+            if stage == "retrying":
+                self._callback(run, "vision.retrying")
             self._cond.notify_all()
             snapshot = self._view(run)
         self._emit(snapshot)
@@ -202,8 +220,11 @@ class VisionCoordinator:
         with self._cond:
             run = self._run(task_id)
             run.decision = None
+            timeout = run.parameters.get("decision_timeout_sec", 60)
+            run.deadline, run.cutoff = time() + timeout, monotonic() + timeout
             run.awaiting = {"capture_seq": capture["capture_seq"], "allowed": list(allowed), "photo_received": False}
             run.stage, run.message, run.updated_at = "awaiting_receipt", "已拍照，等待请求方确认收到照片", time()
+            self._callback(run, "vision.capture_ready")
             self._cond.notify_all()
             snapshot = self._view(run)
         self._emit(snapshot)
@@ -220,7 +241,15 @@ class VisionCoordinator:
         """The requester confirms (or denies) that it got the photo. Denied -> reshoot at the same pose."""
         with self._cond:
             run = self._run(task_id)
-            if run.awaiting is None or run.stage != "awaiting_receipt":
+            previous = run.receipts.get(capture_seq)
+            if previous and previous["received"] == received:
+                return dict(previous)
+            if (
+                run.decision is not None
+                or monotonic() >= run.cutoff
+                or run.awaiting is None
+                or run.stage != "awaiting_receipt"
+            ):
                 raise VisionError(HTTPStatus.CONFLICT, f"任务当前不在等待确认收照（阶段：{run.stage}）")
             if capture_seq != run.awaiting["capture_seq"]:
                 raise VisionError(
@@ -248,6 +277,8 @@ class VisionCoordinator:
                 self._cond.notify_all()
                 snapshot = self._view(run)
                 result = {"capture_seq": capture_seq, "received": True, "stage": "awaiting_decision"}
+            run.receipts[capture_seq] = dict(result)
+            self._callback(run, "vision.awaiting_decision" if received else None)
         self._emit(snapshot)
         return result
 
@@ -260,14 +291,11 @@ class VisionCoordinator:
                 if run.decision is not None:
                     decision, run.decision, run.awaiting = run.decision, None, None
                     return decision
-                remaining = deadline - monotonic()
-                if remaining > 0:
-                    self._cond.wait(timeout=min(0.25, remaining))
-            if remaining <= 0:
-                with self._cond:
-                    run = self._run(task_id)
+                remaining = min(deadline, run.cutoff) - monotonic()
+                if remaining <= 0:
                     run.awaiting = None
-                return None
+                    return None
+                self._cond.wait(timeout=min(0.25, remaining))
             poll()
 
     # ---- model side
@@ -277,7 +305,21 @@ class VisionCoordinator:
         with self._cond:
             run = self._run(task_id)
             program_id = run.parameters["program_id"]
-            if run.awaiting is None or run.stage not in ("awaiting_receipt", "awaiting_decision"):
+            previous = run.accepted.get(capture_seq)
+            if previous:
+                if (previous["action"], previous["param"], previous["reason"]) == (
+                    normalize_action(action, program_id),
+                    param,
+                    reason,
+                ):
+                    return dict(previous)
+                raise VisionError(HTTPStatus.CONFLICT, "该抓拍已接受其他判定")
+            if (
+                run.decision is not None
+                or monotonic() >= run.cutoff
+                or run.awaiting is None
+                or run.stage not in ("awaiting_receipt", "awaiting_decision")
+            ):
                 raise VisionError(HTTPStatus.CONFLICT, f"任务当前不在等待判定（阶段：{run.stage}）")
             if capture_seq != run.awaiting["capture_seq"]:
                 raise VisionError(
@@ -301,6 +343,8 @@ class VisionCoordinator:
                 run.captures[-1]["received"] = normalized != "retry_capture"
                 run.captures[-1]["received_at"] = time()
             run.decision = decision
+            run.accepted[capture_seq] = dict(decision)
+            self._callback(run, None)
             run.decisions.append(decision)
             self._cond.notify_all()
             snapshot = self._view(run)
@@ -334,8 +378,8 @@ class VisionCoordinator:
                 else (run.captures[-1].get("received") if run.captures else None)
             ),
             "allowed_actions": list(run.awaiting["allowed"]) if run.awaiting else [],
-            "current_capture": run.captures[-1] if run.captures else None,
-            "captures": list(run.captures),
+            "current_capture": dict(run.captures[-1]) if run.captures else None,
+            "captures": [dict(capture) for capture in run.captures],
             "decisions": list(run.decisions),
             "finished": run.stage in TERMINAL_STATES,
         }

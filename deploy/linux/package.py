@@ -193,7 +193,14 @@ def assemble(out_dir: Path, wheels: list[Path], runtimes: list[Path]) -> None:
         shutil.copy2(local if local.is_file() else example, out_dir / local.name)
         if not local.is_file():
             print(f"提示：没有 {local.name}，已用 {example.name} 代替，部署前请核对 IP 与站点。")
-    for name in ("cameras.json", "README.md", "ARCHITECTURE.md"):
+    for name in (
+        "cameras.json",
+        "README.md",
+        "ARCHITECTURE.md",
+        "webhook.example.toml",
+        "e350.example.toml",
+        "DOWNSTREAM.md",
+    ):
         if (ROOT / name).is_file():
             shutil.copy2(ROOT / name, out_dir / name)
     for folder, files in (("wheels", wheels), ("runtime", runtimes)):

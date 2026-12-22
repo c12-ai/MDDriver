@@ -36,6 +36,16 @@ let refreshing;
 let timer;
 let eventSource = null;
 let sseConnected = false;
+let lastEvent = 0;
+// SSE comments are invisible to EventSource. Probe via polling if the stream goes silent.
+setInterval(() => {
+  if (document.hidden) return;
+  if (sseConnected && Date.now() - lastEvent > 30000) {
+    closeEvents();
+    refresh();
+  }
+  connectEvents();
+}, 10000);
 
 async function request(path, body) {
   const options = body === undefined ? { signal: AbortSignal.timeout(10000) } : {
@@ -165,13 +175,16 @@ function applySnapshot(data) {
 
 function connectEvents() {
   if (eventSource || typeof EventSource === 'undefined') return;
-  const source = new EventSource('/api/v1/events');
+  const source = new EventSource('/api/v1/events?heartbeat=1');
   eventSource = source;
   const listen = (name, handler) => source.addEventListener(name, (event) => {
+    lastEvent = Date.now();
     handler(JSON.parse(event.data));
     render();
   });
+  source.addEventListener('heartbeat', () => { lastEvent = Date.now(); });
   source.addEventListener('open', () => {
+    lastEvent = Date.now();
     sseConnected = true;
     clearTimeout(timer);
   });
@@ -567,11 +580,26 @@ function showResult(message, state, details) {
 async function submit(path, body, label) {
   if (pending) return;
   pending = true;
+  try {
+    if (path === '/api/tasks') {
+      const key = JSON.stringify(body);
+      const prior = sessionStorage.getItem('md-pending-task');
+      const saved = prior && JSON.parse(prior);
+      const id = saved?.key === key ? saved.id : Array.from(crypto.getRandomValues(new Uint32Array(4)), v => v.toString(16).padStart(8, '0')).join('');
+      sessionStorage.setItem('md-pending-task', JSON.stringify({ key, id }));
+      body = { ...body, request_id: id };
+    }
+  } catch {
+    pending = false;
+    showResult('无法保存请求编号，请检查浏览器会话存储。任务未提交。', 'error', { path });
+    return;
+  }
   const details = { method: 'POST', path, request: body };
   showResult(label, 'pending', details);
   render();
   try {
     const { code, data } = await request(path, body);
+    if (path === '/api/tasks' && code < 500) sessionStorage.removeItem('md-pending-task');
     const queueOperation = path.startsWith('/api/tasks');
     const success = code >= 200 && code < 300;
     const robotResult = {

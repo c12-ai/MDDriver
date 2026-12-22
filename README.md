@@ -1,12 +1,20 @@
-# MDDriver · Flexiv 机械臂与 AGV 控制
+# MDDriver · Flexiv 机械臂、AGV 与 E350 电批
 
 详细系统设计、协议映射、并发与安全架构见 [技术架构说明文档](ARCHITECTURE.md)。
+
+## 下游系统与 E350 接入
+
+[下游接入指南](DOWNSTREAM.md) 提供任务回调、断线补查、签名验证、视觉判定、E350 设置、控制与拧紧历史清理的完整流程。
+
+- 在流程 API 启动参数后加 `--webhook-config webhook.local.toml`，配置参考 [回调示例](webhook.example.toml)。下游可通过短连接接收任务与视觉事件，SSE 与轮询仍可独立使用。
+- 在工作台 [E350 电批](http://127.0.0.1:8082/tasks#e350) 设置外部 Modbus TCP 地址、端口和站号，读取反馈并查看拧紧历史。真机控制默认关闭。在本机核对限值并授权后，可设置任务 0 的扭矩、转速，执行拧紧、拧松和停止。TCP/RTU 转换由外部设备或独立服务承担。启动配置和管理员清理见 [E350 示例](e350.example.toml) 及[接入指南](DOWNSTREAM.md#4-e350-电批)。
+- 仅需原功能时无需配置这两个文件。新功能使用 Python 标准库和已有 FastAPI 依赖。
 
 ## 流程 API
 
 > 相机与视觉检测（`/api/v1/*`）的下游调用说明见下文「下游调用指南：相机与视觉检测 API」。全部接口（`/api/*` 与 `/api/v1/*`）由同一个 FastAPI 服务提供，`/docs`（OpenAPI）列出所有接口；本节的机械臂 / AGV / 队列接口的字段与流程以本文为准。
 
-Mac 本机访问 `http://127.0.0.1:8082`。局域网设备使用 Mac 当前的 IPv4 地址和 `8082` 端口。服务监听 `0.0.0.0`，切换网络后更新客户端使用的地址即可。流程 API 使用 HTTP，当前无需鉴权。
+Mac 本机访问 `http://127.0.0.1:8082`。局域网设备使用 Mac 当前的 IPv4 地址和 `8082` 端口。服务监听 `0.0.0.0`，切换网络后更新客户端使用的地址即可。流程 API 使用 HTTP，请部署在受控网段。E350 管理员操作另需验证。
 
 ### 访问服务与查询状态
 
@@ -56,6 +64,8 @@ curl -fsS "$MD_API/api/tasks"
 
 调用方也可通过 `kind: "navigate"` 提交自定义导航。`target_ids` 为按行驶顺序排列的 1–16 个站点 ID。可选字段有 `source_id`（指定时须与当前站点一致）、`max_speed`（0.05–3.0 m/s）、`angle`（±2π rad）和 `method`（`forward` 或 `backward`）。需要安全重试入队请求时，首次提交就带上唯一的 `request_id`（1–128 字符）。同一个 `request_id` 搭配相同任务参数重试会返回已有的 `task.id`，有效范围为本次服务中仍可查询的任务。参数不同则返回 409。
 
+各类队列任务均可选填 `callback_url`，同一 `request_id` 重试时保持地址不变。启用回调的 202 回执含 `delivery_url`，通过 `GET /api/tasks/{task_id}/deliveries` 查看每条通知的状态与重试次数。带回调的请求编号在数据库内保留，任务已移出内存时重复提交返回 409。
+
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `POST /api/tasks` | 登记单条任务，返回 `202`、`task` 和相对地址 `status_url`。任务含 `id`、`kind`、`parameters`、`state` 和 `message`。 |
@@ -66,7 +76,7 @@ curl -fsS "$MD_API/api/tasks"
 | `POST /api/tasks/pause`、`POST /api/tasks/resume` | 传 `{}` 暂停或恢复调度。暂停期间，已在 `active` 的任务可以继续执行至结束。 |
 | `POST /api/tasks/recover` | 现场核对后，取消所有等待任务，清除软件控制锁和暂停原因。请求与条件见下文。 |
 
-队列操作成功后返回更新后的队列视图。机械臂与 AGV 一次共用一个执行名额，最多有 100 条未结束任务，最近结束记录最多保留 30 条。服务重启时队列和记录清空。
+队列操作成功后返回更新后的队列视图。机械臂与 AGV 一次共用一个执行名额，最多有 100 条未结束任务，最近结束记录最多保留 30 条。服务重启时内存队列和任务历史清空，已开启的回调投递记录和拧紧历史保留在各自的 SQLite 数据库中。
 
 轮询单条任务时，将下发回执里的 `status_url` 拼到服务地址后。`task.state` 为 `queued` 时表示等待，`running` 包括联锁检查、IDLE、导航及实际动作，`task.message` 显示当前步骤。收到 `completed`、`failed`、`unknown` 或 `cancelled` 时可结束轮询。`failed` 或 `unknown` 会暂停调度并保留后续任务。启动前发现设备未连接或配置变更等情况时，任务可留在 `pending` 并暂停调度。先查看 `message`、`pause_reason` 和现场反馈，再决定调整队列或恢复调度。
 
@@ -310,6 +320,8 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 
 ### 视觉任务（机器人拍照闭环）
 
+下游可选择 [Webhook 通知](DOWNSTREAM.md#2-接收事件)、SSE 或 GET 查询。回调 HTTP 2xx 仅确认已接收事件。收照确认和模型判定继续使用原有接口。
+
 适用于机器人 **程序 11（按盘上按钮）** 和 **程序 12（视觉拍照检测）**，均绑定 `LM1`。流程：下游提交任务 → 服务调度机器人（必要时先 IDLE、导航到 `LM1`）→ 机器人到位给出信号 → 服务拍照 → 下游确认收到照片并给出判定 → 服务按判定控制机器人。任务进入与普通队列相同的任务队列（`/api/tasks`、`/tasks` 可见，也可暂停 / 取消）。
 
 | 方法和路径 | 说明 |
@@ -333,6 +345,7 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 | `int2` | 1–2 | 程序 11 的盘号（必填）；程序 12 不接受 |
 | `int3` | `1` / `2` | 程序 12：`1` 开关机拍照（默认），`2` stage 放入检测拍照 |
 | `force_calibration` | 布尔，默认 `false` | 在已标定的 `LM1` 也强制本次启动写 `BitIn12=True`。**AGV 每移动一次后，下一个程序启动时总会自动标定一次**，与此参数无关 |
+| `callback_url` | 可选，服务端允许的完整 URL | 按任务接收通知，详见 [回调协议](DOWNSTREAM.md) |
 | `request_id` | 1–128 字符 | 幂等重试：相同 `request_id` 和参数返回原任务，参数不同返回 409 |
 | `max_attempts` | 1–10，默认 3 | 程序 11 重按按钮 / 程序 12 开关机重试的最大次数 |
 | `max_reshoots` | 0–10，默认 5 | 同一拍照位未收到照片时的最大原地重拍次数 |
@@ -382,7 +395,7 @@ curl -fsS -X POST -H 'Content-Type: application/json' \
 | 任何场景，需要重新拍 | `retry_capture`（别名 `reshoot`） | 同一位置原地重拍（等同 `/ack` 的 `received:false`） | 新的 `capture_seq` |
 | 任何场景，终止 | `fail` / `abort` | **不写 `BitIn20`**，机器人保持在拍照位 | `failed`，队列暂停，需现场处理 |
 
-所有正常结束 plan 的场景都会返回 `BitIn20 = True`。不支持的 `action` 返回 400，`capture_seq` 不匹配或阶段不对返回 409。
+所有正常结束 plan 的场景都会返回 `BitIn20 = True`。不支持的 `action` 返回 400，新请求与当前 `capture_seq` 或阶段不匹配时返回 409。已成功的同一 ACK 或判定在视觉记录保留期间可原样重试，返回首次结果。冲突判定返回 409。
 
 **示例 1：程序 11（2 号盘按按钮）**
 

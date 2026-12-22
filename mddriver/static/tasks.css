@@ -53,3 +53,36 @@
 .endpoint-result { font-size: .875rem; color: var(--teal-strong); overflow-wrap: anywhere; }
 .endpoint-result:empty { display: none; }
 @media (max-width: 420px) { .endpoint-fields { grid-template-columns: 1fr; } }
+
+#e350 { grid-column: 1 / -1; scroll-margin-top: 12px; }
+#e350 .device-title { flex-wrap: wrap; }
+#e350 nav { margin-left: auto; }
+#e350 a { display: inline-flex; align-items: center; text-decoration: none; }
+#e350 .session-state { margin-right: auto; }
+#e350 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#e350-settings .endpoint-fields { grid-template-columns: 2fr 1fr 1fr; }
+#e350 .settings-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+#e350-confirmBox .settings-actions { justify-content: flex-end; }
+#e350-grant { margin-top: 12px; }
+#e350 .confirmation { font-size: .9rem; }
+.e350-feedback { background: #f4f7f9; border-radius: 8px; margin-top: 14px; padding: 14px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.e350-feedback dt { color: var(--muted); font-size: .8rem; }
+.e350-feedback dd { margin-top: 5px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.e350-actions { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; }
+.e350-actions .endpoint-fields { margin: 0; max-width: 420px; }
+#e350 .e350-actions button { min-height: 40px; }
+#e350-halt:enabled { color: white; background: var(--danger); }
+#e350-switch { justify-self: start; }
+#e350-confirmBox { max-width: min(92vw, 460px); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); padding: 22px; }
+#e350-confirmBox::backdrop { background: #13273280; }
+#e350-summary { line-height: 1.6; overflow-wrap: anywhere; }
+@media (max-width: 850px) {
+  .e350-feedback { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 580px) {
+  #e350-settings .endpoint-fields { grid-template-columns: 1fr 1fr; }
+  #e350-settings .endpoint-fields label:first-child { grid-column: 1 / -1; }
+  #e350 nav { width: 100%; }
+  .e350-feedback { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .masthead-content { flex-wrap: wrap; gap: 8px; padding-block: 10px; }
+}

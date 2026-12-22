@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -122,7 +123,7 @@ def _parse_task(body: dict) -> tuple[str, dict, str | None]:
         raise ValueError("request_id 必须是 1–128 字符的字符串")
 
     kind = body.get("kind")
-    common = {"kind", "confirmed", "request_id"}
+    common = {"kind", "confirmed", "request_id", "callback_url"}
     if kind == "program":
         if body.keys() - common - {"program_id", "int2", "int3", "force_calibration"}:
             raise ValueError("程序任务仅接受 program_id、int2、int3 和 force_calibration")
@@ -159,8 +160,14 @@ class QueuedTask:
     parameters: dict
     equipment: tuple = field(repr=False)
     request_id: str | None = field(repr=False)
+    callback_url: str | None = field(default=None, repr=False)
     state: str = "queued"
     message: str = "等待调度"
+
+    def delivery_info(self) -> dict:
+        if not self.callback_url:
+            return {}
+        return {"callback_enabled": True, "delivery_url": f"/api/tasks/{self.id}/deliveries"}
 
     def view(self) -> dict:
         return {
@@ -248,6 +255,11 @@ class TaskQueue:
             return self._active is not None
 
     @property
+    def paused_and_idle(self) -> bool:
+        with self._condition:
+            return self._paused and self._active is None
+
+    @property
     def has_tasks(self) -> bool:
         with self._condition:
             return self._active is not None or bool(self._pending)
@@ -271,6 +283,10 @@ class TaskQueue:
 
     def submit(self, body: dict) -> QueuedTask:
         kind, parameters, request_id = _parse_task(body)
+        url = body.get("callback_url")
+        hooks = self._server.webhooks
+        if url is not None and (not isinstance(url, str) or not hooks or url not in hooks.wake):
+            raise ValueError("回调地址未启用或不在允许列表中")
         with self._condition:
             if self._stop.is_set():
                 raise QueueConflict("服务正在停止")
@@ -278,9 +294,16 @@ class TaskQueue:
                 for task in (self._active, *self._pending, *self._history):
                     if task is None or task.request_id != request_id:
                         continue
-                    if task.kind != kind or task.parameters != parameters:
+                    if task.kind != kind or task.parameters != parameters or task.callback_url != url:
                         raise QueueConflict("request_id 已用于其他任务")
                     return task
+                if hooks:
+                    try:
+                        existing = hooks.store.reserved(request_id)
+                    except sqlite3.Error as exc:
+                        raise QueueConflict("无法确认请求是否已登记") from exc
+                    if existing:
+                        raise QueueConflict(f"请求已登记，任务 {existing[0]} 不在内存中，请核对投递记录")
             if len(self._pending) + (self._active is not None) >= MAX_TASKS:
                 raise QueueConflict(f"队列中的任务已达到 {MAX_TASKS} 条")
             try:
@@ -289,12 +312,17 @@ class TaskQueue:
                 raise QueueConflict(str(exc)) from exc
             if kind == "vision" and (self._server.camera_hub is None or self._server.vision is None):
                 raise QueueConflict("未配置相机服务，无法提交视觉任务")
-            task = QueuedTask(uuid4().hex, kind, parameters, equipment, request_id)
+            task = QueuedTask(uuid4().hex, kind, parameters, equipment, request_id, url)
+            if url:
+                try:
+                    hooks.register(task)
+                except sqlite3.Error as exc:
+                    raise QueueConflict("无法登记回调，未下发任务") from exc
             self._pending.append(task)
             if kind == "vision":
                 vision = self._server.vision
                 assert vision is not None
-                vision.register(task.id, parameters)
+                vision.register(task.id, parameters, url)
             self._condition.notify()
         self._notify()
         return task
@@ -322,7 +350,7 @@ class TaskQueue:
                 if task.id == task_id:
                     self._pending.pop(index)
                     self._history.append(replace(task, state="cancelled", message="已取消等待任务"))
-                    self._finish_vision(task, "cancelled", "已取消等待任务")
+                    self._record_result(task, "cancelled", "已取消等待任务")
                     break
             else:
                 raise QueueConflict("只可取消正在等待的任务")
@@ -350,7 +378,7 @@ class TaskQueue:
                 raise QueueConflict("等待队列已变化，请刷新后重新确认")
             count = len(self._pending)
             for task in self._pending:
-                self._finish_vision(task, "cancelled", "恢复控制时取消等待任务")
+                self._record_result(task, "cancelled", "恢复控制时取消等待任务")
             self._history.extend(
                 replace(task, state="cancelled", message="恢复控制时取消等待任务") for task in self._pending
             )
@@ -363,9 +391,15 @@ class TaskQueue:
     def _notify(self) -> None:
         self._server.publish_queue()
 
-    def _finish_vision(self, task: QueuedTask, state: str, message: str) -> None:
+    def _record_result(self, task: QueuedTask, state: str, message: str) -> None:
         if task.kind == "vision" and self._server.vision is not None:
             self._server.vision.finish(task.id, state, message)
+        if task.callback_url:
+            data = {"state": state, "message": message}
+            if task.kind == "vision":
+                view = self._server.vision.view(task.id)
+                data.update(verdict=view["verdict"], capture_seq=view["capture_seq"])
+            self._server.webhooks.emit(task.id, task.callback_url, f"task.{state}", data)
 
     def close(self) -> None:
         self._stop.set()
@@ -387,6 +421,8 @@ class TaskQueue:
                     return
                 task = replace(self._pending.pop(0), state="running", message="正在检查设备状态")
                 self._active = task
+                if task.callback_url:
+                    self._server.webhooks.emit(task.id, task.callback_url, "task.started", {"state": "running"})
             self._notify()
             try:
                 message = self._runner.execute(task)
@@ -404,7 +440,7 @@ class TaskQueue:
                 state, message = "unknown", "任务异常中止，执行结果待确认"
             with self._condition:
                 result = replace(task, state=state, message=message)
-                self._finish_vision(task, state, message)
+                self._record_result(task, state, message)
                 if state == "queued":
                     self._pending.insert(0, result)
                 else:

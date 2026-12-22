@@ -21,7 +21,7 @@ from time import monotonic, sleep
 from typing import Literal
 
 from anyio import to_thread
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
@@ -135,6 +135,7 @@ class VisionTaskRequest(Strict):
     int2: int | None = Field(None, description="Plate number for plan 11 (1 or 2).")
     int3: int | None = Field(None, description="Plan 12: 1 power on/off photo, 2 stage placement photo.")
     request_id: str | None = Field(None, min_length=1, max_length=128)
+    callback_url: str | None = Field(None, description="Exact URL on the configured callback allowlist.")
     max_attempts: int | None = Field(None, ge=1, le=10)
     force_calibration: StrictBool | None = Field(
         None, description="Force BitIn12=True (force-control calibration) even if already calibrated at LM1."
@@ -149,6 +150,39 @@ class VisionTaskRequest(Strict):
     max_frames: int | None = Field(None, ge=1, le=300)
     pulse_seconds: float | None = Field(None, ge=0.05, le=5)
     power_int2: int | None = Field(None, description="Plan 2 argument when retrying power: 1 on (default), 0 off.")
+
+
+class TaskEvent(BaseModel):
+    event: str
+    task_id: str
+    kind: str
+    request_id: str | None
+    event_seq: int
+    occurred_at: float
+    deadline: float | None
+    state: str | None = None
+    stage: str | None = None
+    attempt: int | None = None
+    message: str | None = None
+    capture_seq: int | None = None
+    current_capture: dict | None = None
+    allowed_actions: list[str] | None = None
+    verdict: str | None = None
+
+
+def callbacks(name: str):
+    router = APIRouter()
+
+    @router.post("{$request.body#/callback_url}", name=name, operation_id=name, status_code=204)
+    def receive(
+        event: TaskEvent,
+        webhook_id: str = Header(),
+        webhook_timestamp: int = Header(),
+        webhook_signature: str | None = Header(None),
+    ):
+        """Persist by webhook-id before returning 2xx. Use /ack and /decision separately."""
+
+    return router.routes
 
 
 class AckRequest(Strict):
@@ -292,6 +326,10 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
 
     app = FastAPI(title="MDDriver", version="2.0", lifespan=lifespan)
     app.add_middleware(GuardMiddleware, runtime=runtime)
+    if runtime.e350:
+        from .e350.routes import mount_e350
+
+        mount_e350(app, runtime)
     fallback_store = CaptureStore()
 
     def hub() -> CameraHubProtocol:
@@ -412,7 +450,15 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
         queued = runtime.task_queue.task_view(view["task_id"]) if runtime.task_queue is not None else None
         return {**view, "task": queued["task"] if queued else None}
 
-    @app.post("/api/v1/vision-tasks", status_code=202, tags=["vision"])
+    @app.get("/api/tasks/{task_id}/deliveries", tags=["tasks"])
+    def deliveries(task_id: str):
+        """Delivery receipts, including after restart. No callback address or credentials returned."""
+        items = runtime.webhooks.store.report(task_id) if runtime.webhooks else []
+        if not items:
+            return json_response(404, {"ok": False, "message": "无回调记录"})
+        return {"task_id": task_id, "deliveries": items}
+
+    @app.post("/api/v1/vision-tasks", status_code=202, tags=["vision"], callbacks=callbacks("vision_update"))
     def submit_vision_task(body: VisionTaskRequest) -> dict:
         """Queue a plan 11 / 12 run. The service drives the robot, shoots when it signals, then waits for
         POST .../decision before telling the robot how to go on."""
@@ -423,7 +469,12 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
             raise VisionError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
         except QueueConflict as exc:
             raise VisionError(HTTPStatus.CONFLICT, str(exc)) from exc
-        return {"task_id": task.id, "status_url": f"/api/v1/vision-tasks/{task.id}", "task": task.view()}
+        return {
+            "task_id": task.id,
+            "status_url": f"/api/v1/vision-tasks/{task.id}",
+            "task": task.view(),
+            **task.delivery_info(),
+        }
 
     @app.get("/api/v1/vision-tasks/{task_id}", tags=["vision"])
     async def vision_task(
@@ -515,7 +566,7 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
 
     # ------------------------------------------------------------------ event stream (one connection for the console)
     @app.get("/api/v1/events", tags=["events"], response_class=StreamingResponse)
-    async def events() -> StreamingResponse:
+    async def events(heartbeat: bool = False) -> StreamingResponse:
         """Server-sent events: `snapshot` first, then `queue`, `vision_task`, `preview`, `task_report`, `robot`
         and `agv` as they change. One connection replaces the console's polling."""
 
@@ -542,6 +593,8 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
                     if now - last_ping >= KEEPALIVE_SECONDS:
                         last_ping = now
                         yield b": keepalive\n\n"
+                        if heartbeat:
+                            yield sse("heartbeat", {})
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
@@ -622,9 +675,10 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
     for paths, tag in ((ROBOT_POST, "robot"), (AGV_POST, "agv"), (QUEUE_POST, "tasks"), ({PREVIEW_STATE}, "preview")):
         for path in sorted(paths):
             model, success = POST_MODELS[path]
-            app.add_api_route(
+            app.router.add_api_route(
                 path,
                 post_handler,
+                callbacks=callbacks("task_update") if path == "/api/tasks" else None,
                 methods=["POST"],
                 tags=[tag],
                 summary=POST_SUMMARIES.get(path, f"POST {path}"),
@@ -690,7 +744,7 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
             return Response((STATIC / filename).read_bytes(), media_type=media_type)
         return call(path, "not_found")
 
-    for page_path in ("/", "/tasks", "/styles.css", "/app.js", "/tasks.css", "/tasks.js"):
+    for page_path in ("/", "/tasks", "/styles.css", "/app.js", "/tasks.css", "/tasks.js", "/e350.js"):
 
         def _page(path: str = page_path) -> Response:
             return page(path)

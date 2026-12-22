@@ -1,0 +1,7 @@
+# URL 必须逐字匹配，禁止凭证、查询参数和片段。每个进程独占数据库。
+urls = ["http://127.0.0.1:9100/md/events"]
+database = "webhooks.sqlite3"
+connect_timeout = 1
+read_timeout = 2
+retry_delays = [0.5, 1, 2, 4, 8]
+# signing_key_env = "MDDRIVER_WEBHOOK_KEY"

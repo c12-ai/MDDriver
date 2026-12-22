@@ -387,6 +387,78 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual((final["verdict"], final["task"]["state"]), ("pass", "completed"))
         self.assertTrue(events.closed.wait(10))  # the stream ends with the task
 
+    def test_webhook_and_sse_share_one_vision_run(self):
+        from mddriver.webhooks import Webhooks
+        from tests.test_webhooks import endpoint
+
+        receiver, config, url = endpoint(self)
+        hooks = Webhooks(config)
+        self.server.webhooks = self.server.vision.webhooks = hooks
+        spec = self.api("GET", "/openapi.json")[1]["paths"]
+        for path in ("/api/tasks", "/api/v1/vision-tasks"):
+            cb = next(iter(spec[path]["post"]["callbacks"].values()))
+            self.assertIn("{$request.body#/callback_url}", cb)
+        path = "/api/v1/vision-tasks"
+        params = {
+            "confirmed": True,
+            "program_id": 12,
+            "int3": 1,
+            "request_id": "stable-run",
+            "duration_sec": 0.2,
+            "pulse_seconds": 0.05,
+        }
+        self.assertEqual(self.api("POST", path, {**params, "callback_url": url + "-wrong"})[0], 400)
+        params["callback_url"] = url
+        code, body = self.api("POST", path, params)
+        self.assertEqual(code, 202, body)
+        task = body["task_id"]
+        self.assertEqual(self.api("POST", path, params)[1]["task_id"], task)
+        self.assertEqual(self.api("POST", path, {**params, "callback_url": None})[0], 409)
+        events = self.stream(body["status_url"] + "/events")
+        self.wait_plan(12)
+        self.model.vision_bits = {22}
+        events.wait_for("vision_task", lambda data: data["stage"] == "awaiting_receipt")
+
+        def received():
+            return [json.loads(r[2]) for r in receiver.records]
+
+        wait_until(lambda: len(received()) >= 3)
+        ready = received()[2]
+        self.assertEqual(ready["event"], "vision.capture_ready")
+        self.assertEqual(ready["capture_seq"], 1)
+        self.assertEqual(self.request("GET", ready["current_capture"]["photo_url"])[0], 200)
+        ack = body["status_url"] + "/ack"
+        for _ in range(2):
+            self.assertEqual(self.api("POST", ack, {"received": True, "capture_seq": 1})[0], 200)
+        wait_until(lambda: len(received()) >= 4)
+        decide = body["status_url"] + "/decision"
+        result = self.api("POST", decide, {"action": "pass", "capture_seq": 1})
+        self.assertEqual(result[0], 200)
+        self.assertEqual(self.api("POST", decide, {"action": "pass", "capture_seq": 1}), result)
+        self.assertEqual(self.api("POST", decide, {"action": "fail", "capture_seq": 1})[0], 409)
+        wait_until(lambda: self.coil(BIT_CONTINUE).count(1) == 1)
+        self.model.vision_bits = set()
+        self.end_plan()
+        events.wait_for("vision_task", lambda d: d["finished"])
+        wait_until(lambda: len(received()) >= 5)
+        self.assertEqual(
+            [e["event"] for e in received()],
+            ["task.queued", "task.started", "vision.capture_ready", "vision.awaiting_decision", "task.completed"],
+        )
+        self.assertEqual([e["event_seq"] for e in received()], [1, 2, 3, 4, 5])
+        self.assertEqual(received()[-1]["verdict"], "pass")
+        report = self.api("GET", f"/api/tasks/{task}/deliveries")[1]["deliveries"]
+        self.assertEqual(len(report), 5)
+        self.assertNotIn(url, json.dumps(report))
+        self.assertEqual(self.coil(BIT_CONTINUE).count(1), 1)
+        self.api("POST", "/api/tasks/pause", {})
+        data = {"kind": "home", "confirmed": True, "request_id": "retry", "callback_url": url}
+        first = self.api("POST", "/api/tasks", data)[1]["task"]["id"]
+        self.assertEqual(self.api("POST", "/api/tasks", data)[1]["task"]["id"], first)
+        self.assertEqual(self.api("POST", "/api/tasks/cancel", {"task_id": first})[0], 200)
+        wait_until(lambda: len(received()) >= 7)
+        self.assertEqual(received()[-1]["event"], "task.cancelled")
+
 
 class MemoryAndCameraTests(unittest.TestCase):
     def test_capture_store_is_bounded_by_bytes_but_keeps_the_newest(self):

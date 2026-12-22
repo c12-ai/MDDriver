@@ -26,12 +26,19 @@ if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   "$ROOT/stop_service.sh"
 fi
 
+extras=()
+for feature in webhook e350; do
+  if [[ -f "$ROOT/$feature.local.toml" ]]; then
+    extras+=("--$feature-config" "$ROOT/$feature.local.toml")
+  fi
+done
+
 nohup "$ROOT/.venv/bin/python" -m mddriver \
   --managed-api --listen 0.0.0.0 --port "$PORT" \
   --robot-config "$ROOT/robot.local.toml" \
   --agv-config "$ROOT/agv.local.toml" \
   --cameras-config "$ROOT/cameras.json" \
-  </dev/null >"$LOG_FILE" 2>&1 &
+  "${extras[@]}" </dev/null >"$LOG_FILE" 2>&1 &
 echo $! >"$PID_FILE"
 
 for _ in $(seq 1 30); do

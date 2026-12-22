@@ -81,6 +81,9 @@ MDDriver/
 │   ├── agv.py                     # Flexiv AMR SDK (SEER) 封装、遥测格式化与站点导航控制
 │   ├── web.py                     # MDDriverRuntime（共享设备状态、保活线程、事件发布）、DeviceService（机械臂/AGV/队列业务，按请求实例化）、WebServer（绑定端口的 Uvicorn 封装）
 │   ├── api_fastapi.py             # FastAPI 应用：全部 /api/*、/api/v1/*、/preview*、页面与 SSE 事件流，GuardMiddleware 安全层
+│   ├── webhooks.py               # 每个允许的目标各有一个后台发送线程，独立短连接和退避重试
+│   ├── webhook_store.py          # SQLite 回调登记、序号、状态与重启恢复
+│   ├── e350/                     # 电批 TCP 客户端、任务 0 控制、历史采集与查询
 │   ├── events.py                  # EventBus：工作线程 → asyncio 订阅者的线程安全事件扇出（SSE 与异步长轮询）
 │   ├── vision.py                  # 视觉握手（程序 11/12）、CaptureStore（条数 + 256 MiB 字节双上限）
 │   ├── cameras.py                 # 奥比中光相机枢纽、预览开关、CameraHubProtocol
@@ -287,10 +290,21 @@ sequenceDiagram
 
 ---
 
+### 可选的任务回调与电批服务
+
+`MDDriverRuntime` 管理两项服务的生命周期，配置及 HTTP 示例见 [下游接入指南](DOWNSTREAM.md)。设备动作仍由现有队列和控制类执行。回调发送和 E350 采集不复用机械臂或 AGV 的网络连接。
+
+- 任务登记时在 SQLite 同一事务内写入请求编号、目标地址和首个事件。任务线程和视觉协调器在状态改变时记录事件，按任务分配递增序号。投递线程在数据库锁外执行网络 I/O。回调与队列入库失败时拒绝新登记，执行期间记录失败则告警并保留现有设备握手。已有 SSE EventBus 继续使用有界内存队列。任务页通过可选 `?heartbeat=1` 检测长时间静默并恢复查询。
+- 每个回调目标独立调度，重试时沿用同一 ID 和事件正文。确认收照、接受判定、新抓拍或任务结束时，过时的待决通知失效。接收端核对任务状态和抓拍号，以处理已在网络中的旧消息。进程重启后，尚未结束的回调任务登记为 unknown，禁止根据通知重放设备动作。
+- E350 复用 Screw-Driver 的基础款任务 0 控制器、监控和计数采集逻辑，工作台 `/tasks#e350` 通过 `/e350/api` 管理外部 Modbus TCP 连接。未配置时不连接设备。仅在读取计数与结果成功后保存设置，切换目标时撤销原设备的控制授权。TCP/RTU 转换、串口配置和进程管理由外部系统负责。后台采集与手动控制互斥。切换控制模式、拧紧和拧松需要调度暂停、任务空闲、已连接设备通过状态检查。电批调试占用或停止未确认时拒绝恢复调度和直接启动。心跳与停止请求仍可进入。
+- 拧紧结果与累计计数在同一个事务写入，管理员按已查询的范围和快照上限清理记录。删除和审计同事务，保留计数游标和 ID 上限。日志与回调使用独立数据库，不随 SSE 订阅结束而停止采集。
+
 ## 8. 测试与验证架构（`tests/`）
 
 项目无需真实硬件即可在本地通过双协议回环模拟器完成全链路自动化测试：
 
+- **`tests/test_webhooks.py`** 及 **`tests/test_fastapi_sse.py`** 覆盖短连接、丢失应答、签名、重试、过期、重启和视觉事件并行接收。
+- **`tests/test_e350_*.py`** 覆盖本机 TCP 模拟从站、连接试读、配置持久化、换站撤权、计数变化、历史导出和管理员限制，以及手动动作互锁、丢失回显和停止未确认。
 - **`tests/fake_amr_sdk.py`**：`flexiv_amr` 的测试替身（通过 `patch.object(mddriver.agv, "_flexiv_amr", fake_amr_sdk)` 注入），使 AGV 与视觉流程测试可在没有 Linux 二进制 wheel 的机器上运行。
 - **`tests/test_fastapi_sse.py`**：路由覆盖（OpenAPI）、CORS 与同源隔离、JSON 守卫、SSE 快照与实时事件、视觉任务事件流、异步 `wait_state`、`retry_power` 的 `param` 覆盖、`CaptureStore` 字节上限、相机洁净 JPEG 复用与嵌套预录。
 

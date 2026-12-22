@@ -23,6 +23,8 @@ def _serve(
     agv_path: Path | None = None,
     cameras_config: Path | None = None,
     preview_enabled: bool = False,
+    webhook_config: Path | None = None,
+    e350_config: Path | None = None,
 ) -> None:
     """One FastAPI application on the public port serves the console, the flow API and the model API."""
     import uvicorn
@@ -45,6 +47,8 @@ def _serve(
         lan_network=lan_network,
         camera_hub=hub,
         preview_gate=PreviewGate(preview_enabled),
+        webhook_config=webhook_config,
+        e350_config=e350_config,
     )
 
     class Server(uvicorn.Server):
@@ -56,7 +60,11 @@ def _serve(
         app = create_fastapi_app(runtime)
         mode = "MDDriver 流程 API + 相机 API" if managed else "机器人启动控制台"
         print(f"{mode} · http://{listen}:{port}（接口文档 /docs，人工预览 /preview）", flush=True)
-        server = Server(uvicorn.Config(app, host=listen, port=port, log_level="warning", timeout_graceful_shutdown=5))
+        server = Server(
+            uvicorn.Config(
+                app, host=listen, port=port, proxy_headers=False, log_level="warning", timeout_graceful_shutdown=5
+            )
+        )
         with suppress(KeyboardInterrupt):
             server.run()
 
@@ -76,7 +84,11 @@ def main() -> None:
         "--cameras-config", type=Path, default=Path("cameras.json"), help="相机 SN 与名称映射文件（流程 API）"
     )
     parser.add_argument("--preview-enabled", action="store_true", help="启动时开启人工视频预览，默认关闭")
+    parser.add_argument("--webhook-config", type=Path, help="任务回调配置 TOML")
+    parser.add_argument("--e350-config", type=Path, help="E350 TCP 客户端与拧紧记录配置 TOML")
     args = parser.parse_args()
+    if args.managed_api and args.e350_config is None and Path("e350.local.toml").is_file():
+        args.e350_config = Path("e350.local.toml")
     if not 0 <= args.port <= 65535:
         parser.error("Web 端口必须在 0–65535 之间")
     if args.enable_start and args.robot_config is None:
@@ -102,6 +114,8 @@ def main() -> None:
             lan_network=args.lan_network,
             cameras_config=args.cameras_config,
             preview_enabled=args.preview_enabled,
+            webhook_config=args.webhook_config,
+            e350_config=args.e350_config,
         )
     except (OSError, ValueError) as error:
         parser.exit(1, f"无法启动控制台：{error}\n")

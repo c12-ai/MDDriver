@@ -14,7 +14,11 @@ let maxState = null;
 function globalDefaults() {
   return { rgb: byId('g-rgb').checked, depth: byId('g-depth').checked, ir: byId('g-ir').checked };
 }
-function clearImg(img) { if (img) img.removeAttribute('src'); }
+function clearImg(img) {
+  if (!img) return;
+  clearTimeout(img.reconnect);
+  img.removeAttribute('src');
+}
 function streamSrc(cam, kind) { return `${BASE}/stream/${enc(cam.serial)}/${kind}?t=${Date.now()}`; }
 
 function restoreMax() {
@@ -76,6 +80,13 @@ function buildStreamBox(cam, kind) {
   fillFps(stream.target_fps);
 
   const img = document.createElement('img');
+  img.addEventListener('error', () => {
+    clearTimeout(img.reconnect);
+    if (!img.hasAttribute('src')) return;
+    img.reconnect = setTimeout(() => {
+      if (img.isConnected && previewEnabled && img.hasAttribute('src')) img.src = streamSrc(cam, kind);
+    }, 2000);
+  });
   img.alt = `${cam.name} ${kind}`;
   img.title = '双击最大化 / 还原';
   img.src = streamSrc(cam, kind);

@@ -43,6 +43,7 @@ from .programs import HOME_STATION, PLATES, PROGRAMS
 from .robot import RobotController, RobotControlUnknown, RobotStatus, StartRejected
 from .task_queue import QueueConflict, TaskQueue
 from .vision import VisionCoordinator
+from .webhooks import Webhooks
 from .workflow import Workflow, WorkflowUnknown
 
 STATIC = Path(__file__).with_name("static")
@@ -58,6 +59,7 @@ TASK_ASSETS = {
     "/styles.css": ASSETS["/styles.css"],
     "/tasks.css": ("tasks.css", "text/css; charset=utf-8"),
     "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
+    "/e350.js": ("e350.js", "text/javascript; charset=utf-8"),
 }
 ROBOT_POST = {
     "/api/start",
@@ -238,6 +240,8 @@ class MDDriverRuntime:
         lan_network: IPv4Network | None = None,
         camera_hub: CameraHubProtocol | None = None,
         preview_gate: PreviewGate | None = None,
+        webhook_config: Path | None = None,
+        e350_config: Path | None = None,
     ):
         if lan_network is not None and (not managed or IPv4Address(listen) not in lan_network):
             raise ValueError("局域网监听需要启用流程联锁，且监听地址须属于指定网段")
@@ -253,7 +257,20 @@ class MDDriverRuntime:
         self.shutdown_event = Event()
         self.preview_gate = preview_gate or PreviewGate()
         self.preview_gate.on_change = self.publish_preview
-        self.vision = VisionCoordinator(self._publish_vision) if managed else None
+        if not managed and (webhook_config or e350_config):
+            raise ValueError("Webhook 和 E350 需要 --managed-api")
+        self.webhooks = Webhooks(webhook_config) if webhook_config else None
+        self.e350 = None
+        if managed:
+            from .e350.service import E350Service
+
+            try:
+                self.e350 = E350Service(e350_config)
+            except Exception:
+                if self.webhooks:
+                    self.webhooks.close()
+                raise
+        self.vision = VisionCoordinator(self._publish_vision, self.webhooks) if managed else None
         self.workflow = Workflow() if managed else None
         self.workflow_command = Lock()
         self._task_report: TaskReport | None = None
@@ -458,11 +475,15 @@ class MDDriverRuntime:
         self._closed = True
         self.shutdown_event.set()
         try:
+            if self.e350:
+                self.e350.close()
             self._stop_robot_keepalive.set()
             if self._robot_keepalive_thread is not None:
                 self._robot_keepalive_thread.join()
             if self.task_queue is not None:
                 self.task_queue.close()
+            if self.webhooks:
+                self.webhooks.close()
             with self.operation:
                 controller = self.connection.controller
                 if controller is not None:
@@ -701,7 +722,26 @@ class DeviceService(WorkflowExecution):
 
     def post(self, payload: dict) -> None:
         try:
-            self._post(payload)
+            tool = self.server.e350
+            starts = (
+                self.path in DIRECT_TASKS
+                or self.path in ("/api/tasks/resume", "/api/tasks/recover")
+                or (self.path in ("/api/agv/control", "/api/robot/control") and payload.get("action") == "resume")
+            )
+            if tool and tool.controller and starts:
+                if not tool.interlock.acquire(blocking=False):
+                    self._error(HTTPStatus.CONFLICT, "设备操作正在进行")
+                    return
+                try:
+                    state = tool.controller.state() if tool.controller else None
+                    if state and (state["busy"] or state["uncertain"]):
+                        self._error(HTTPStatus.CONFLICT, "E350 调试中或停止未确认，请先核对电批状态")
+                        return
+                    self._post(payload)
+                finally:
+                    tool.interlock.release()
+            else:
+                self._post(payload)
         finally:  # push the new device state to event streams right away
             if self.path in ROBOT_POST:
                 self.server.publish_robot()
@@ -812,7 +852,12 @@ class DeviceService(WorkflowExecution):
                 task = queue.submit(payload)
                 self._json(
                     HTTPStatus.ACCEPTED,
-                    {"task": task.view(), "status_url": f"/api/tasks/{task.id}", "message": "任务已登记"},
+                    {
+                        "task": task.view(),
+                        "status_url": f"/api/tasks/{task.id}",
+                        "message": "任务已登记",
+                        **task.delivery_info(),
+                    },
                 )
                 return
             if self.path == "/api/tasks/reorder":
@@ -1552,7 +1597,12 @@ class WebServer(MDDriverRuntime):
             self.server_port: int = self.server_address[1]
             self.app = create_fastapi_app(self)
             config = uvicorn.Config(
-                self.app, host=self.listen, port=self.server_port, log_level="error", timeout_graceful_shutdown=5
+                self.app,
+                host=self.listen,
+                port=self.server_port,
+                proxy_headers=False,
+                log_level="error",
+                timeout_graceful_shutdown=5,
             )
             self._uvicorn = uvicorn.Server(config)
         except BaseException:

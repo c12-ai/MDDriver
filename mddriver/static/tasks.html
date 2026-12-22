@@ -7,11 +7,13 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/tasks.css">
   <script src="/tasks.js" defer></script>
+  <script src="/e350.js" type="module"></script>
 </head>
 <body>
   <header class="masthead">
     <div class="shell masthead-content">
       <div class="identity"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</div>
+      <a class="api-link" href="#e350">E350 电批</a>
       <a class="api-link" href="/api/health">API 健康检查</a>
     </div>
   </header>
@@ -90,6 +92,83 @@
           <p id="agv-hint" class="device-note"></p>
           <p id="agv-result" class="endpoint-result" role="status"></p>
         </form>
+      </article>
+      <article id="e350" class="card device-card" aria-labelledby="e350-heading">
+        <div class="device-title">
+          <h2 id="e350-heading">E350 电批</h2>
+          <span id="e350-session" class="session-state" role="status">读取中</span>
+          <nav class="queue-actions">
+            <a class="button refresh-button" href="/e350/manual" target="_blank" rel="noopener">模拟调试</a>
+            <a id="e350-history" class="button refresh-button" href="/e350/history" target="_blank" rel="noopener" hidden>拧紧历史</a>
+          </nav>
+        </div>
+        <p id="e350-endpoint" class="endpoint"></p>
+        <dl class="e350-feedback">
+          <div><dt>完成扭矩 · N·m</dt><dd id="e350-torque">—</dd></div>
+          <div><dt>完成角度 · °</dt><dd id="e350-angle">—</dd></div>
+          <div><dt>耗时 · ms</dt><dd id="e350-elapsed">—</dd></div>
+          <div><dt>结果</dt><dd id="e350-result">—</dd></div>
+          <div><dt>转速 · rpm</dt><dd id="e350-rpm">—</dd></div>
+          <div><dt>故障代码</dt><dd id="e350-fault">—</dd></div>
+        </dl>
+        <p id="e350-feedback" class="device-note"></p>
+        <details id="e350-editor" class="endpoint-form">
+          <summary>连接设置与控制权限</summary>
+          <form id="e350-settings">
+            <fieldset id="e350-fields" disabled>
+              <div class="endpoint-fields">
+                <label>IPv4 地址<input id="e350-host" type="text" maxlength="15" inputmode="decimal" autocomplete="off" required></label>
+                <label>Modbus TCP 端口<input id="e350-port" type="number" min="1" max="65535" required></label>
+                <label>从站号<input id="e350-unit" type="number" min="1" max="127" required></label>
+              </div>
+              <div id="e350-grant" hidden>
+                <label class="confirmation"><input id="e350-manual" type="checkbox"><span>允许当前设备的真机控制</span></label>
+                <div id="e350-bounds" class="endpoint-fields" hidden>
+                  <label>最低扭矩 · N·m<input id="e350-min" type="number" step="0.001" min="0.001" max="65.535" required></label>
+                  <label>最高扭矩 · N·m<input id="e350-max" type="number" step="0.001" min="0.001" max="65.535" required></label>
+                  <label>最高转速 · rpm<input id="e350-max-rpm" type="number" min="1" max="2000" required></label>
+                </div>
+              </div>
+              <div class="settings-actions">
+                <button class="button refresh-button" type="submit" id="e350-save">验证并保存</button>
+                <button class="button refresh-button" type="button" id="e350-reset">还原当前设置</button>
+                <span class="device-note">保存前只读核对计数和结果。更换地址或站号后需重新授权并核对采集站号。</span>
+              </div>
+            </fieldset>
+          </form>
+          <p id="e350-save-result" class="endpoint-result" role="status"></p>
+        </details>
+        <div class="robot-controls">
+          <div class="device-title">
+            <strong>任务 0 · 真机控制</strong>
+            <button class="button refresh-button" id="e350-inspect" type="button" disabled>读取驱动器</button>
+          </div>
+          <p id="e350-access" class="device-note"></p>
+          <form id="e350-parameters" class="e350-actions">
+            <div class="endpoint-fields">
+              <label>目标扭矩 · N·m<input type="number" step="0.001" id="e350-target" required disabled></label>
+              <label>拧紧速度 · rpm<input type="number" min="1" id="e350-speed" required disabled></label>
+            </div>
+            <div class="queue-actions">
+              <button type="button" class="button start-button" id="e350-tighten" disabled>拧紧</button>
+              <button type="button" class="button refresh-button" id="e350-loosen" disabled>拧松</button>
+              <button type="button" class="button stop-button" id="e350-halt" disabled>停止电批</button>
+            </div>
+          </form>
+          <p id="e350-state" class="device-feedback" role="status"></p>
+          <p id="e350-reverse" class="device-note"></p>
+          <button type="button" class="button refresh-button" id="e350-switch" hidden disabled>切换为 RS485/232 控制</button>
+          <p id="e350-error" class="blocked-reason" role="alert" hidden></p>
+        </div>
+        <dialog id="e350-confirmBox">
+          <h2 id="e350-question">确认真机操作</h2>
+          <p id="e350-summary"></p>
+          <p id="e350-warning" class="device-note"></p>
+          <div class="settings-actions">
+            <button id="e350-cancel" class="button refresh-button" type="button" autofocus>取消</button>
+            <button id="e350-execute" class="button start-button" type="button">确认执行</button>
+          </div>
+        </dialog>
       </article>
       <article class="card device-card preview-card">
         <div class="device-title"><h2>人工视频预览</h2><button id="preview-toggle" class="button refresh-button" type="button" disabled>开启预览</button></div>

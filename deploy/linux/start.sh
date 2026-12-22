@@ -44,7 +44,7 @@ python="$python_dir/bin/python3.12"
 wheel_stamp=$(cd -- wheels && stat -c '%n %s' -- *.whl | LC_ALL=C sort; printf '%s\n' "$py_base")
 
 verify_python() {
-    "$1" -I -c 'import importlib.metadata as m; import cv2, fastapi, flexiv_amr, numpy, pymodbus, uvicorn; assert m.version("flexiv-amr") == "1.0.1" and m.version("pymodbus") == "3.11.4"'
+    "$1" -I -c 'import importlib.metadata as m; import cv2, fastapi, flexiv_amr, numpy, pymodbus, sqlite3, uvicorn; assert m.version("flexiv-amr") == "1.0.1" and m.version("pymodbus") == "3.11.4"'
 }
 
 if [[ -d "$python_dir" && "$(cat -- "$python_dir/.md-wheels" 2>/dev/null || true)" != "$wheel_stamp" ]]; then

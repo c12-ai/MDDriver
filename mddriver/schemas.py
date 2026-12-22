@@ -238,6 +238,7 @@ class QueueTaskSubmitRequest(Doc):
     kind: Literal["program", "home", "navigate", "vision"] = Field(..., description="任务类型。")
     confirmed: bool = Confirmed
     request_id: str | None = Field(None, min_length=1, max_length=128, description="幂等重试 ID。")
+    callback_url: str | None = Field(None, description="可选，必须与服务端回调地址白名单完全匹配。")
     program_id: int | None = Field(None, ge=1, le=14, description="program / vision：程序 ID（vision 为 11 或 12）。")
     int2: int | None = Field(None, description=PROGRAM_INT2)
     int3: int | None = Field(None, description="程序 12：1 或 2。")
