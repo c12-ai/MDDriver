@@ -1,151 +1,39 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>模拟调试 · E350</title>
-    <link rel="stylesheet" href="/e350/style.css" />
-    <link rel="stylesheet" href="/e350/manual.css" />
-    <script defer src="/e350/manual.js"></script>
-  </head>
-  <body>
-    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <symbol id="switch" viewBox="0 0 24 24">
-        <path d="M3 7h17l-4-4m5 14H4l4 4M3 11v2m18-2v2" />
-      </symbol>
-      <symbol id="refresh" viewBox="0 0 24 24">
-        <path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6" />
-      </symbol>
-      <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" /></symbol>
-      <symbol id="square" viewBox="0 0 24 24">
-        <rect x="5" y="5" width="14" height="14" rx="2" />
-      </symbol>
-      <symbol id="screen" viewBox="0 0 24 24">
-        <rect x="2" y="3" width="20" height="14" rx="2" />
-        <path d="M12 17v4m-5 0h10M6 7l3 3-3 3m6 0h4" />
-      </symbol>
-      <symbol id="plug" viewBox="0 0 24 24">
-        <path d="M8 2v6m8-6v6M4 8h16M6 8v4a6 6 0 0 0 12 0V8m-6 10v4" />
-      </symbol>
-      <symbol id="cpu" viewBox="0 0 24 24">
-        <rect x="5" y="5" width="14" height="14" rx="2" />
-        <path
-          d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"
-        />
-      </symbol>
-      <symbol id="log" viewBox="0 0 24 24">
-        <path d="M4 5h16M4 12h16M4 19h10" />
-      </symbol>
-      <symbol id="download" viewBox="0 0 24 24">
-        <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
-      </symbol>
-    </svg>
-    <header>
-      <div class="wrap top">
-        <span class="logo"
-          ><svg><use href="#switch" /></svg
-        ></span>
-        <strong>E350</strong><span class="divider"></span>电批
-        <nav>
-          <a href="/tasks">MDDriver</a>
-          <a href="/tasks#e350">设置与控制</a
-          ><a href="/e350/manual" aria-current="page">模拟调试</a
-          ><a href="/e350/history">拧紧历史</a>
-        </nav>
-        <span class="spacer"></span>
-        <span id="demo">模拟模式</span>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>电批手动调试 · E350 · MDDriver</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/tasks.css">
+  <script src="/e350.js" type="module"></script>
+</head>
+<body class="e350-manual-page">
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</a>
+      <a id="e350-return-workbench" class="api-link" href="/tasks#e350">返回工作台</a>
+      <a class="api-link" href="/e350/history">拧紧历史</a>
+    </div>
+  </header>
+  <main class="shell tasks-shell">
+    <div class="page-heading">
+      <h1>电批手动调试</h1>
+      <button id="refresh-feedback" type="button" class="button refresh-button">刷新状态</button>
+    </div>
+    <section class="manual-notice" aria-label="真机操作提示">
+      <div>
+        <strong>真机操作</strong>
+        <p>确认执行后，指令将直接发送到所选电批。请核对站号、控制方式和限值，确保现场急停可用。</p>
+        <p id="e350-queue-note" role="status"></p>
       </div>
-    </header>
-    <main class="wrap">
-      <div class="heading">
-        <div>
-          <h1>模拟调试</h1>
-          <small>仅模拟拧紧枪动作，不向实际设备发送指令。</small>
-        </div>
+      <div class="queue-actions">
+        <button id="e350-pause" type="button" class="button refresh-button" hidden>暂停调度</button>
+        <button id="e350-debug-mode" type="button" class="button refresh-button" hidden>进入手动调试</button>
+        <a class="button refresh-button" href="/tasks#task-queue">查看任务队列</a>
       </div>
-      <div id="error" hidden role="status"></div>
-      <div class="workbench">
-        <section class="control">
-          <div class="title">
-            <h2>动作控制</h2>
-            <span class="badge active" id="state" role="status">就绪</span>
-          </div>
-          <form id="parameters">
-            <label
-              >从站号
-              <input
-                id="unit"
-                type="number"
-                min="1"
-                max="127"
-                required
-                value="1"
-            /></label>
-            <label
-              >目标扭矩
-              <span class="input"
-                ><input
-                  id="target"
-                  type="number"
-                  min="0.001"
-                  max="65.535"
-                  step="0.001"
-                  required
-                  value="0.600"
-                /><span>N·m</span></span
-              ></label
-            >
-            <label
-              >拧紧速度
-              <span class="input"
-                ><input
-                  id="speed"
-                  type="number"
-                  min="1"
-                  max="2000"
-                  required
-                  value="300"
-                /><span>rpm</span></span
-              ></label
-            >
-          </form>
-          <div class="motion">
-            <button id="tighten" disabled>
-              <svg><use href="#refresh" /></svg>拧紧
-            </button>
-            <button id="loosen" disabled>
-              <svg><use href="#refresh" /></svg>拧松
-            </button>
-            <button id="halt" disabled>
-              <svg><use href="#square" /></svg>停止
-            </button>
-          </div>
-        </section>
-        <section class="chart">
-          <div class="title">
-            <h2>模拟扭矩曲线</h2>
-            <small id="caption">示例曲线</small>
-          </div>
-          <div class="measures">
-            <div>扭矩 <small>N·m</small><b id="torque">—</b></div>
-            <div>转速 <small>rpm</small><b id="rpm">—</b></div>
-            <div>角度 <small>°</small><b id="angle">—</b></div>
-            <div>耗时 <small>ms</small><b id="elapsed">—</b></div>
-          </div>
-          <canvas id="plot" aria-label="模拟扭矩随时间变化曲线"></canvas>
-          <div class="legend">
-            <span>模拟扭矩</span><span id="goal">目标扭矩</span>
-          </div>
-        </section>
-      </div>
-      <section class="journal">
-        <div class="title">
-          <h2>调试记录</h2>
-        </div>
-        <div id="events" aria-live="polite">
-          <p>点击“拧紧”或“拧松”开始模拟，运行中可点击“停止”。</p>
-        </div>
-      </section>
-    </main>
-  </body>
+    </section>
+    <!-- E350_PANEL -->
+  </main>
+</body>
 </html>

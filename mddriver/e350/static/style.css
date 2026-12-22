@@ -1,25 +1,13 @@
-:root {
-  font:
-    14px -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
-    sans-serif;
-  color: #15293e;
-  background: #f3f6fa;
-  --muted: #5d7086;
-  --rule: #e1e7ee;
-  --blue: #1e60d5;
-}
-* {
-  box-sizing: border-box;
-}
-body,
-h1,
-h2 {
-  margin: 0;
-}
+/* Inherit MDDriver typography, layout, brand, controls and color tokens. */
+:root { --rule: var(--line); }
+.masthead a { color: inherit; text-decoration: none; }
+.masthead nav { display:flex; gap: 22px; align-self:stretch; }
+.masthead nav a { display: flex; align-items:center; font-size: .9rem; color: #d7e7ed; border-bottom: 3px solid transparent; }
+.masthead nav a:hover, .masthead nav a[aria-current] { color: white; border-bottom-color: #67cdb4; }
+.spacer { flex: 1; }
+#demo { font-size: .82rem; background: var(--teal-light); color: var(--teal-strong); border-radius: 20px; padding: 5px 12px; }
+main.shell { font-size: 14px; }
+form { display:flex; align-items:center; }
 .symbols {
   display: none;
 }
@@ -32,54 +20,6 @@ svg {
   stroke-linecap: round;
   stroke-linejoin: round;
   flex: none;
-}
-.wrap {
-  width: min(1100px, 92%);
-  margin: auto;
-}
-header {
-  background: #112941;
-  color: #fff;
-}
-.top,
-.heading,
-button,
-.logo,
-h2,
-form {
-  display: flex;
-  align-items: center;
-}
-.top {
-  height: 68px;
-  font-weight: 500;
-  letter-spacing: 0.4px;
-  font-size: 16px;
-  gap: 13px;
-}
-.top strong {
-  font-size: 21px;
-  letter-spacing: 1px;
-}
-.logo {
-  justify-content: center;
-}
-.logo {
-  background: #357aff;
-  border-radius: 10px;
-  width: 36px;
-  height: 36px;
-}
-.logo svg {
-  width: 24px;
-  height: 24px;
-}
-.divider {
-  height: 18px;
-  border-left: 1px solid #526377;
-}
-.spacer {
-  flex: 1;
 }
 #sync {
   font-size: 13px;
@@ -95,19 +35,10 @@ form {
 #reload:hover {
   background: #344b62;
 }
-.heading {
-  margin: 32px 0 18px;
-  justify-content: space-between;
-}
-h1 {
-  font-size: 25px;
-  letter-spacing: 0.5px;
-}
 section {
   background: #fff;
   border: 1px solid var(--rule);
-  border-radius: 16px;
-  box-shadow: 0 3px 8px #23385705;
+  border-radius: 12px;
   overflow: hidden;
 }
 .badge {
@@ -160,8 +91,8 @@ button {
   white-space: nowrap;
 }
 button:hover:enabled {
-  background: #f1f6ff;
-  border-color: #97b2dc;
+  background: var(--teal-light);
+  border-color: var(--teal);
 }
 button:disabled {
   color: #8493a6;
@@ -204,12 +135,12 @@ form {
   gap: 10px;
 }
 #save {
-  background: var(--blue);
+  background: var(--teal);
   color: white;
-  border-color: var(--blue);
+  border-color: var(--teal);
 }
 #save:hover {
-  background: #1749a3;
+  background: var(--teal-strong);
 }
 #save:disabled {
   opacity: 0.55;
@@ -237,93 +168,13 @@ select {
 }
 input:focus,
 select:focus {
-  outline: 2px solid #99c0ff;
+  outline: 2px solid #65b2a6;
 }
-@media (max-width: 700px) {
-  .top {
-    height: 58px;
-    gap: 8px;
-    font-size: 14px;
-  }
-  .top strong {
-    font-size: 17px;
-  }
-  .logo {
-    width: 30px;
-    height: 30px;
-  }
-  .heading {
-    margin: 22px 0 13px;
-  }
-  h1 {
-    font-size: 21px;
-  }
-  .heading {
-    gap: 10px;
-  }
-  .heading button {
-    padding: 8px 12px;
-    font-size: 13px;
-  }
+@media (max-width: 800px) {
+  .masthead-content { flex-wrap: wrap; gap: 6px 12px; padding-top: 12px; }
+  .masthead nav { order: 5; flex: 1 0 100%; height: 42px; gap: 20px; }
+  #sync { display: none; }
+  .page-heading { gap: 10px; }
+  .page-heading h1 { font-size: 25px; }
+  .heading button { padding: 8px 12px; font-size: 13px; }
 }
-nav {
-  display: flex;
-  align-self: stretch;
-  margin-left: 24px;
-  gap: 20px;
-}
-nav a {
-  display: flex;
-  align-items: center;
-  color: #c3d2e2;
-  text-decoration: none;
-  font-size: 15px;
-  padding: 3px 9px 0;
-  border-bottom: 3px solid transparent;
-}
-nav a[aria-current],
-nav a:hover {
-  color: white;
-  border-bottom-color: #6ba7ff;
-}
-#demo {
-  color: #ffd389;
-  border: 1px solid #ab8549;
-  border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-@media (max-width: 850px) {
-  .top {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 56px;
-    gap: 6px 10px;
-    padding-top: 11px;
-  }
-  nav {
-    order: 5;
-    flex-basis: 100%;
-    height: 43px;
-    margin: 0;
-    gap: 14px;
-  }
-  nav a {
-    font-size: 14px;
-  }
-  #sync {
-    display: none;
-  }
-}
-@media (max-width: 500px) {
-  nav {
-    gap: 2px;
-    justify-content: space-between;
-  }
-  nav a {
-    padding: 3px 2px 0;
-    font-size: 13px;
-  }
-}
-[hidden] { display: none !important; }

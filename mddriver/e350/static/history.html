@@ -3,68 +3,46 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>拧紧历史 · E350</title>
+    <title>拧紧历史 · E350 · MDDriver</title>
+    <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/e350/style.css" />
     <link rel="stylesheet" href="/e350/history.css" />
     <script defer src="/e350/history.js"></script>
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <symbol id="switch" viewBox="0 0 24 24">
-        <path d="M3 7h17l-4-4m5 14H4l4 4M3 11v2m18-2v2" />
-      </symbol>
       <symbol id="refresh" viewBox="0 0 24 24">
         <path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6" />
       </symbol>
-      <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" /></symbol>
       <symbol id="square" viewBox="0 0 24 24">
         <rect x="5" y="5" width="14" height="14" rx="2" />
-      </symbol>
-      <symbol id="screen" viewBox="0 0 24 24">
-        <rect x="2" y="3" width="20" height="14" rx="2" />
-        <path d="M12 17v4m-5 0h10M6 7l3 3-3 3m6 0h4" />
-      </symbol>
-      <symbol id="plug" viewBox="0 0 24 24">
-        <path d="M8 2v6m8-6v6M4 8h16M6 8v4a6 6 0 0 0 12 0V8m-6 10v4" />
-      </symbol>
-      <symbol id="cpu" viewBox="0 0 24 24">
-        <rect x="5" y="5" width="14" height="14" rx="2" />
-        <path
-          d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"
-        />
-      </symbol>
-      <symbol id="log" viewBox="0 0 24 24">
-        <path d="M4 5h16M4 12h16M4 19h10" />
       </symbol>
       <symbol id="download" viewBox="0 0 24 24">
         <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
       </symbol>
     </svg>
-    <header>
-      <div class="wrap top">
-        <span class="logo"
-          ><svg><use href="#switch" /></svg
-        ></span>
-        <strong>E350</strong><span class="divider"></span>电批
-        <nav>
-          <a href="/tasks">MDDriver</a>
-          <a href="/tasks#e350">设置与控制</a><a href="/e350/manual">模拟调试</a
-          ><a href="/e350/history" aria-current="page">拧紧历史</a>
+    <header class="masthead">
+      <div class="shell masthead-content">
+        <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</a>
+        <nav aria-label="E350 电批">
+          <a href="/tasks#e350">电批控制</a>
+          <a href="/e350/manual">手动调试</a>
+          <a href="/e350/history" aria-current="page">拧紧历史</a>
         </nav>
         <span class="spacer"></span>
         <span id="sync"></span>
-        <button id="reload" aria-label="刷新记录" title="刷新记录">
+        <button class="button" id="reload" aria-label="刷新记录" title="刷新记录">
           <svg><use href="#refresh" /></svg>
         </button>
       </div>
     </header>
-    <main class="wrap">
-      <div class="heading">
+    <main class="shell">
+      <div class="page-heading heading">
         <div>
           <h1>拧紧历史</h1>
           <div id="tracking">正在读取采集状态…</div>
         </div>
-        <button id="export" disabled>
+        <button class="button" id="export" disabled>
           <svg><use href="#download" /></svg>导出 CSV
         </button>
       </div>
@@ -81,16 +59,16 @@
               <option value="0">全部从站</option>
             </select></label
           >
-          <button id="search" type="submit">查询</button
-          ><button id="clearFilters" type="button">重置</button>
+          <button class="button" id="search" type="submit">查询</button
+          ><button class="button" id="clearFilters" type="button">重置</button>
         </form>
         <div class="shortcuts">
-          <button data-days="1">今天</button
-          ><button data-days="7">近 7 天</button
-          ><button data-days="30">近 30 天</button>
+          <button class="button" data-days="1">今天</button
+          ><button class="button" data-days="7">近 7 天</button
+          ><button class="button" data-days="30">近 30 天</button>
           <span class="spacer"></span>
-          <button id="remove" hidden disabled>删除查询结果</button>
-          <button id="setup" hidden>采集设置</button>
+          <button class="button" id="remove" hidden disabled>删除查询结果</button>
+          <button class="button" id="setup" hidden>采集设置</button>
         </div>
       </section>
       <div id="error" role="alert" hidden></div>
@@ -124,9 +102,9 @@
         <div id="empty" hidden>所选时间内没有拧紧记录</div>
         <div class="pagination">
           <small id="position"></small><span class="spacer"></span>
-          <button id="prev" disabled>上一页</button>
+          <button class="button" id="prev" disabled>上一页</button>
           <b id="page">—</b>
-          <button id="next" disabled>下一页</button>
+          <button class="button" id="next" disabled>下一页</button>
         </div>
       </section>
       <footer>
@@ -142,8 +120,8 @@
         <label>输入待删除的条数以确认<input type="number" min="1" id="deleteCount" required /></label>
         <p role="alert" id="deleteError"></p>
         <div class="dialogActions">
-          <button type="button" id="keep">取消</button>
-          <button type="submit" id="destroy">永久删除</button>
+          <button class="button" type="button" id="keep">取消</button>
+          <button class="button" type="submit" id="destroy">永久删除</button>
         </div>
       </form>
     </dialog>
@@ -160,7 +138,7 @@
       /></label>
       <p id="setupError" role="alert" hidden></p>
       <div class="dialogActions">
-        <button id="cancel">取消</button><button id="save">保存</button>
+        <button class="button" id="cancel">取消</button><button class="button" id="save">保存</button>
       </div>
     </dialog>
   </body>

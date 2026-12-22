@@ -373,6 +373,7 @@ class StreamWorker:
         self._running = False
         self._ring: deque[tuple[int, int, bytes, int, int]] | None = None
         self._ring_seconds = 0.0
+        self.ir_startup_depth: StreamWorker | None = None
 
     def status(self) -> dict[str, Any]:
         with self._cond:
@@ -560,12 +561,13 @@ class StreamWorker:
                     self._fps = 0.0
                 self._cond.notify_all()
 
-    def _run_opencv(self, event: Event, spec: StreamSpec) -> None:
+    @staticmethod
+    def _open_opencv(spec: StreamSpec) -> Any:
         cv2 = _cv2()
         cap = cv2.VideoCapture(spec.device, cv2.CAP_V4L2)
         if not cap.isOpened():
-            self._set_error(event, f"Failed to open {spec.device}")
-            return
+            cap.release()
+            raise OSError(f"Failed to open {spec.device}")
         try:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*spec.fourcc))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, spec.width)
@@ -574,6 +576,14 @@ class StreamWorker:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if spec.backend in ("opencv_y16", "opencv_grey"):
                 cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+            return cap
+        except Exception:
+            cap.release()
+            raise
+
+    def _run_opencv(self, event: Event, spec: StreamSpec) -> None:
+        cap = self._open_opencv(spec)
+        try:
             fps_ema = 0.0
             previous_ts = monotonic()
             failures = 0
@@ -581,6 +591,24 @@ class StreamWorker:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     failures += 1
+                    # A Gemini 2 GREY node can stall on cold start while RGB is running.
+                    # Warm only its sibling depth stream, then reopen the failed IR node.
+                    depth = self.ir_startup_depth
+                    if not fps_ema and depth is not None:
+                        if self._should_stop(event):
+                            return
+                        if failures >= 3:
+                            self._set_error(event, f"IR startup timed out on {spec.device}")
+                            return
+                        cap.release()
+                        cap = None
+                        with contextlib.suppress(CameraError):
+                            depth.fresh_frame(timeout=1.0)
+                        if self._should_stop(event):
+                            return
+                        cap = self._open_opencv(spec)
+                        previous_ts = monotonic()
+                        continue
                     if failures >= 15:
                         self._set_error(event, f"Camera read failed on {spec.device}")
                         break
@@ -599,7 +627,8 @@ class StreamWorker:
                     bgr, hud = _render_ir(frame)
                 self._publish(event, bgr, hud, fps_ema)
         finally:
-            cap.release()
+            if cap is not None:
+                cap.release()
 
     def _run_v4l2_z16(self, event: Event, spec: StreamSpec) -> None:
         np = _np()
@@ -767,6 +796,10 @@ class CameraHub:
                         workers[(cam.serial, kind)] = existing
                     else:
                         workers[(cam.serial, kind)] = StreamWorker(cam.serial, spec)
+                ir = workers.get((cam.serial, "ir"))
+                depth = workers.get((cam.serial, "depth"))
+                if ir is not None:
+                    ir.ir_startup_depth = depth if depth and depth.spec.backend == "opencv_y16" else None
             removed = [w for key, w in old.items() if workers.get(key) is not w]
             self._discovered = {cam.serial: cam for cam in discovered}
             self._workers = workers

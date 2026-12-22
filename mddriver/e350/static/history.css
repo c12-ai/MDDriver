@@ -14,7 +14,7 @@
 }
 #export,
 #search {
-  background: #1e60d5;
+  background: var(--teal);
   color: white;
   border-color: transparent;
 }
@@ -23,7 +23,7 @@
 }
 #export:enabled:hover,
 #search:hover {
-  background: #154ba8;
+  background: var(--teal-strong);
 }
 .filters {
   padding: 21px 25px 14px;
@@ -74,12 +74,12 @@ select {
 }
 .shortcuts button[aria-pressed="true"],
 .shortcuts button:hover:enabled {
-  color: var(--blue);
+  color: var(--teal);
   background: #ecf3ff;
   border-color: transparent;
 }
 #setup {
-  color: var(--blue);
+  color: var(--teal);
   padding-right: 3px;
 }
 .stats {
@@ -102,7 +102,7 @@ select {
   color: #17324f;
 }
 #rate {
-  color: var(--blue);
+  color: var(--teal);
 }
 #ok {
   color: #04795d;

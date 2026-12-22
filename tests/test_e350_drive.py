@@ -1,12 +1,13 @@
 """No hardware, no network. Inject lost echoes and stale measurements."""
 
+import json
 import socket
 import struct
 import threading
 import unittest
 from unittest.mock import patch
 
-from mddriver.e350 import drive, telemetry
+from mddriver.e350 import drive, events, telemetry
 
 
 class Device:
@@ -22,6 +23,7 @@ class Device:
             0xE130: 1,
             0xE13A: 3600,
             0xE154: 300,
+            0xE157: 500,
             0xE17C: -180,
             0xE17D: 3600,
             0xE17F: 800,
@@ -108,6 +110,17 @@ class DriveTests(unittest.TestCase):
         self.execute("loosen")
         self.assertFalse(self.link.writes)
 
+    def test_advanced_limits_prevent_start_and_physical_inputs_block_switch(self):
+        for register, value in ((0xE157, 0), (0xE160, 1001), (0xE169, 1001), (0xE16A, 1001), (0xE01A, 1)):
+            with self.subTest(register=register), patch.dict(self.link.values, {register: value}):
+                self.assertEqual(self.execute("tighten", torque=500, speed=200)["status"], "未启动")
+            self.execute("inspect")
+        self.link.values[0x20F1] = 8
+        self.submit("switch_io", confirm="IO")
+        self.submit("pulse")
+        self.assertEqual(self.done()["status"], "未启动")
+        self.assertEqual(self.link.writes, [])
+
     def test_readback_mismatch(self):
         self.link.ignore = drive.TORQUE
         data = self.execute("tighten", torque=600, speed=200)
@@ -142,6 +155,25 @@ class DriveTests(unittest.TestCase):
                 self.controller.submit({"action": "loosen", "revision": rev})
             self.assertIn("心跳", self.done()["note"])
         self.assertEqual(self.link.writes, [(drive.DI, drive.REVERSE), (drive.DI, drive.OFF)])
+
+    def test_slow_start_echo_stops_without_extending_manual_duration(self):
+        self.execute("inspect", current=True)
+        original = self.link.write
+
+        def delayed(reg, value):
+            original(reg, value)
+            if reg == drive.DI and value == 0x8008:
+                threading.Event().wait(0.51)
+
+        self.link.write = delayed
+        self.submit("pickup", current=True, speed=80, limit=100, duration_ms=500)
+        self.submit("pulse")
+        state = self.done()
+        self.assertIn("未能采样转速", state["note"])
+        self.assertGreaterEqual(state["start_ack_ms"], 500)
+        self.assertFalse(state["pickup_ok"])
+        self.assertFalse(state["uncertain"])
+        self.assertEqual(self.link.writes[-2:], [(drive.DI, 0x8008), (drive.DI, drive.OFF)])
 
     def test_no_write_before_first_heartbeat(self):
         with patch.object(drive, "LEASE", 0.08):
@@ -179,6 +211,19 @@ class DriveTests(unittest.TestCase):
         store.commit(self.limits["device"], 1, 1, 1)
         self.assertEqual(store.query("")["total"], 1)
 
+    def test_log_modbus_exception_without_retry_or_ack(self):
+        link = drive.Link(None, 1, 1)
+        a, b = socket.socketpair()
+        with a, b, self.assertLogs(events.LOG, level="INFO") as logs:
+            link.sock = a
+            b.sendall(bytes.fromhex("0001 0000 0003 01 86 02"))
+            with self.assertRaises(OSError):
+                link.write(drive.DI, drive.FORWARD)
+            self.assertEqual(b.recv(24), bytes.fromhex("000100000006010620988001"))
+        rows = [json.loads(r.getMessage().removeprefix("E350 ")) for r in logs.records]
+        self.assertEqual([r["event"] for r in rows], ["write_sent", "write_error"])
+        self.assertEqual(rows[-1]["modbus_exception"], 2)
+
     def test_invalid_echo(self):
         link = drive.Link(None, 1, 1)
         a, b = socket.socketpair()
@@ -191,6 +236,32 @@ class DriveTests(unittest.TestCase):
 
 
 class MonitorTests(unittest.TestCase):
+    def test_vendor_limits_and_atomic_fields(self):
+        link = drive.Link(None, 1, 1)
+        for address in telemetry.DOUBLE_WORDS:
+            for part in (address, address + 1):
+                with self.assertRaises(ValueError):
+                    telemetry.holding(None, 1, 1, part, 1)
+                with self.assertRaises(ValueError):
+                    link.write(part, 5)
+            telemetry.check_span(address, 2)
+        for count in (0, 17):
+            with self.assertRaises(ValueError):
+                telemetry.holding(None, 1, 1, 0x20C8, count)
+        telemetry.check_span(0x20C0, 16)
+        for key in ("torque", "speed", "angle", "duration", "first_speed"):
+            with self.assertRaises(ValueError):
+                drive.parameters.validate(
+                    {
+                        "group": "steps" if key == "first_speed" else "basic",
+                        "task": 0,
+                        "confirmed": True,
+                        "before": {key: 1},
+                        "values": {key: 0},
+                    },
+                    None,
+                )
+
     def test_read_only_framing(self):
         a, b = socket.socketpair()
         with a, b:
@@ -209,15 +280,27 @@ class MonitorTests(unittest.TestCase):
     def test_units_scaling_cache_and_disconnect(self, read, _):
         monitor = telemetry.Monitor()
         payload = struct.pack(">HHIHH", 8, 600, 65537, 712, 2)
-        read.side_effect = [payload, struct.pack(">h", -120), b"\x00\x03", b"\x00\x10", OSError()]
+        read.side_effect = [
+            payload,
+            struct.pack(">h", -120),
+            b"\x00\x03",
+            b"\x00\x10",
+            b"\x00\x81",
+            b"\x80\x00",
+            struct.pack(">I", 66000),
+            b"\x00\x01",
+            OSError(),
+        ]
         first = monitor.sample(("127.0.0.1", 502), 1, 1)
         self.assertEqual(
             first["task"], {"number": 8, "torque": 0.6, "angle": 6553.7, "elapsed": 712, "result": "滑牙", "code": 2}
         )
         self.assertEqual((first["rpm"], first["outputs"], first["fault"]), (-120, 3, 16))
+        self.assertEqual((first["inputs"], first["aux"], first["count"], first["mode"]), (129, 32768, 66000, 1))
         self.assertEqual(monitor.sample(("127.0.0.1", 502), 1, 1), first)
         self.assertEqual(
-            [c.args[3:] for c in read.call_args_list], [(0x20C8, 6), (0x20E6, 1), (0x20F2, 1), (0x20F4, 1)]
+            [c.args[3:] for c in read.call_args_list],
+            [(0x20C8, 6), (0x20E6, 1), (0x20F2, 1), (0x20F4, 1), (0x20F1, 1), (0x2098, 1), (0x20D7, 2), (0x2002, 1)],
         )
         no_reply = monitor.sample(("127.0.0.1", 502), 1, 2)
         self.assertNotIn("task", no_reply)

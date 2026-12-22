@@ -7,7 +7,7 @@
 [下游接入指南](DOWNSTREAM.md) 提供任务回调、断线补查、签名验证、视觉判定、E350 设置、控制与拧紧历史清理的完整流程。
 
 - 在流程 API 启动参数后加 `--webhook-config webhook.local.toml`，配置参考 [回调示例](webhook.example.toml)。下游可通过短连接接收任务与视觉事件，SSE 与轮询仍可独立使用。
-- 在工作台 [E350 电批](http://127.0.0.1:8082/tasks#e350) 设置外部 Modbus TCP 地址、端口和站号，读取反馈并查看拧紧历史。真机控制默认关闭。在本机核对限值并授权后，可设置任务 0 的扭矩、转速，执行拧紧、拧松和停止。TCP/RTU 转换由外部设备或独立服务承担。启动配置和管理员清理见 [E350 示例](e350.example.toml) 及[接入指南](DOWNSTREAM.md#4-e350-电批)。
+- 在工作台 [E350 电批](http://127.0.0.1:8082/tasks#e350) 管理外部 Modbus TCP 连接、实时 I/O 和拧紧历史。真机控制默认关闭。在本机或配置的局域网内核对限值并授权后，I/O 控制下可选择任务 0–15 编辑配方。通信控制下直接设定扭矩、角度和速度，可手动下发或启用机器人握手（BitOut32 请求、BitIn32–34 反馈）。真机授权和参数齐备时，机器人接入后默认自动握手。进入手动调试会暂停握手，退出时核对停机和请求归零。TCP/RTU 转换由外部设备或独立服务承担。启动配置和管理员清理见 [E350 示例](e350.example.toml) 及[接入指南](DOWNSTREAM.md#4-e350-电批)。
 - 仅需原功能时无需配置这两个文件。新功能使用 Python 标准库和已有 FastAPI 依赖。
 
 ## 流程 API
@@ -69,6 +69,7 @@ curl -fsS "$MD_API/api/tasks"
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `POST /api/tasks` | 登记单条任务，返回 `202`、`task` 和相对地址 `status_url`。任务含 `id`、`kind`、`parameters`、`state` 和 `message`。 |
+| `POST /api/tasks/program-15` | 以 `{"confirmed":true,"request_id":"program-15-001"}` 登记程序 15，按队列顺序在当前工位执行。返回与 `POST /api/tasks` 相同的 `202` 回执。 |
 | `GET /api/tasks` | 返回执行中任务 `active`（无任务时为 `null`）、等待列表 `pending`、最近结束记录 `history`，以及 `paused` 和 `pause_reason`。 |
 | `GET /api/tasks/{task_id}` | 查询单条任务，返回 `task`、队列的 `paused` 和 `pause_reason`。任务 ID 不存在或已超出保留范围时返回 `404`。 |
 | `POST /api/tasks/reorder` | `{"expected_order":["id-A","id-B"],"task_ids":["id-B","id-A"]}`。分别传入读取时和调整后的完整等待顺序，使用 `pending` 中的实际 ID。等待队列已变化时，返回 409，重新读取后再调整。 |
@@ -150,8 +151,11 @@ API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connect
 | 12 | 视觉拍照检测（`int3`：1 开关机拍照，2 stage 放入检测拍照） | LM1 |
 | 13 | 放置水盘到 stage | LM1 |
 | 14 | 从 stage 取水盘 | LM1 |
+| 15 | 当前工位直接执行，不写盘号或拍照类型 | 当前工位，不自动导航 |
 
 `program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11、13、14 必须传入盘号。任务页和 API 使用相同的盘号限制。
+
+程序 15 在执行时所在的工位启动，调用方须确认该工位适合现场程序。可用专用接口或原有 `POST /api/tasks` 提交，也可在队列空闲时用 `POST /api/programs/start` 直接启动。程序 15 不接受 `int2` 和 `int3`，保留 AGV 停稳、机械臂启动、电批空闲等联锁及 `BitIn12` 标定逻辑。详见[程序 15 调用说明](DOWNSTREAM.md#程序-15)。
 
 | 程序 ID | 操作 | 允许的 `int2` |
 |---|---|---|
@@ -186,14 +190,16 @@ md_post /api/tasks '{"kind":"program","confirmed":true,"program_id":2,"int2":0}'
 2. 点「连接」，确认卡片显示已连接且反馈正常。连接失败时按卡片提示修正参数。
 3. 点「保存配置」，将当前已验证的地址和端口写入服务启动时指定的 TOML。重启后保留地址，仍需手动连接。未指定启动文件时不能保存。
 
-更换机械臂 IP 或端口后，控制字独占会关闭，保存时也不会继承旧设备的独占授权。请重新核对 I/O 和控制字独占设置。任务执行、机械臂程序暂停或 AGV 移动、导航期间，页面和服务端均会锁定连接变更。
+现场机械臂 `192.168.0.144:502`（站号 1）默认由 MDDriver 独占 HR4，同一地址重连时沿用当前设置。启动文件中显式指定的 `exclusive_control_word = false` 仍然有效。独占表示允许 MDDriver 整字写入并清零未绑定位，不能阻止其他客户端同时写入。共享该字的设备须关闭此项。
+
+在工作台更换机械臂 IP 或端口后，控制字独占会关闭，保存时也不会继承旧设备的独占授权。请重新核对 I/O 和控制字独占设置。任务执行、机械臂程序暂停或 AGV 移动、导航期间，页面和服务端均会锁定连接变更。
 
 下面的 `101`、`102` 是示例版本。执行前替换为实际版本，并核对地址及参数。
 
 | 请求 | JSON 请求体或字段 |
 | --- | --- |
-| `POST /api/connection` | `{"connection_id":101,"host":"192.168.0.145","port":502}`，可选 `unit_id`。建立连接或切换地址。 |
-| `POST /api/agv/connection` | `{"connection_id":102,"host":"192.168.0.144"}`，可选 `status_port`、`control_port`、`navigation_port`、`config_port`、`operation_port`。 |
+| `POST /api/connection` | `{"connection_id":101,"host":"192.168.0.144","port":502}`，可选 `unit_id`。建立连接或切换地址。 |
+| `POST /api/agv/connection` | `{"connection_id":102,"host":"192.168.0.145"}`，可选 `status_port`、`control_port`、`navigation_port`、`config_port`、`operation_port`。 |
 | `POST /api/connection/save`、`POST /api/agv/connection/save` | 仅传当前设备的 `{"connection_id":101}`，保存前需已连接且配置返回 `can_save_endpoint: true`。重建连接时向相应的 `/connection` 请求增加 `"reconnect":true`。 |
 | `POST /api/settings` | `{"connection_id":101,"exclusive_control_word":true}`。首次部署或更换机械臂地址后，先核对 I/O 绑定与控制字独占，再按需启用。 |
 | `POST /api/agv/settings` | `{"connection_id":102,"stations":["LM1","LM4","LM6"]}`。提交完整常用站点列表。 |
@@ -270,7 +276,9 @@ md_post /api/robot/control '{"connection_id":101,"confirmed":true,"action":"set_
 | `/api/*`、`/tasks` | 机械臂 / AGV / 队列接口与人工工作台（上文） |
 | `/preview` | 人工看画面页面，默认关闭，见「人工预览开关」 |
 
-Orin 部署目录为 `/home/mduser/MDDriver`，访问地址 `http://192.168.12.205:8082`（有线 `http://192.168.1.105:8082`）。启停：`./start_service.sh`、`./stop_service.sh`。若用户级 `mddriver.service` 的工作目录与脚本目录一致，脚本通过 systemd 启停，重复启动保留当前进程。独立部署继续使用 `mddriver.pid` 和 `mddriver.log`。手动启动：
+Orin（`ssh mico`）使用 `~/MDDriver`，指向 `/mnt/nvme/MDDriver`。打开 [工作台](http://192.168.0.13:8082/tasks) 或 [相机预览](http://192.168.0.13:8082/preview)。机械臂默认地址为 `192.168.0.144`，AGV 为 `192.168.0.145`，服务启动后均需手动连接。用 `systemctl --user status mddriver.service` 检查服务。确认任务和设备空闲后可用 `systemctl --user restart mddriver.service` 重启。更新程序时保留本机配置、相机登记、数据库和 systemd 覆盖文件。
+
+相机要求服务用户可访问 `/dev/video*`，且服务环境中能运行 `v4l2-ctl`（Ubuntu 的 `v4l-utils`）。当前 Orin 通过用户级 `mddriver.service.d/video.conf` 设置工具路径和 `--preview-enabled`，重启后自动开放人工预览。服务设置 `OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT=1`，使 OpenCV 在等待一秒无帧后返回。Gemini 2 红外首帧超时时，服务短暂启动同一相机的深度通道并重开红外，最多重试两次。独立部署可按需添加预览选项。手动启动示例
 
 ```bash
 python -m mddriver --managed-api --listen 0.0.0.0 --port 8082 \
@@ -280,7 +288,7 @@ python -m mddriver --managed-api --listen 0.0.0.0 --port 8082 \
 下文示例使用：
 
 ```bash
-MD_API=http://192.168.12.205:8082
+MD_API=http://192.168.0.13:8082
 ```
 
 ### 相机与序列号
@@ -489,8 +497,10 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 
 1. 读远程模式、急停和执行状态，建立控制字的已知初始值，给清除错误信号一个上升沿。
 2. 获得无故障反馈后按需使能电机，等待电机打开和程序请求。
-3. 用 FC10 分别写入工程 ID 和路由值，给确认程序信号一个上升沿。用 FC03 读取 IntOut0，等待工程 ID 回读与所选 ID 一致。
-4. 保持允许运动为 1，给启动程序信号一个上升沿，取得程序运行反馈后释放启动信号。路由分支由机器人方案读取对应 IntIn 并决定。
+3. 用 FC10 写入工程 ID 和路由值，等待至少 50 ms，复核程序请求仍有效。确认程序只置位一次，保持至少 120 ms。若启动前或确认前读到的已是目标 ID，保持至少 200 ms，避免旧回读让确认脉冲提前结束。
+4. 保持时间到达后再次读取 IntOut0，匹配后撤下确认信号，等待至少 80 ms。置位允许运动至少 100 ms 后再次核对工程 ID 和机器人状态，再给启动程序一个上升沿。只有同时读到程序运行和目标 ID，才报告启动成功。
+
+这些时间是 MDDriver 从写应答起算的最短等待时间，实际还包含通信耗时。等待中持续核对远程模式、电机、急停、故障及运行和暂停状态。撤下确认后若 ID 变化，取消本次启动。相同 ID 不要求先变为 0，也不会写入临时 ID 或自动补发启动信号。
 
 启动结果以机器人反馈判定。写应答的地址和字数可在「执行结果」核对。控制结果未确认时，应用锁定后续启动，需在现场核对机器人及控制输入后恢复。
 
@@ -498,7 +508,7 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 
 1. 将 `robot.example.toml` 复制为 `robot.local.toml`，核对机器人地址、整数字起点和远程 I/O 绑定。
 2. 执行 `uv run --locked python -m mddriver --robot-config robot.local.toml`，用「刷新状态」核对反馈。
-3. 确认相关整字由工作台独占且其余位可清零后，将 `exclusive_control_word` 设为 `true`，在上一步命令末尾加入 `--enable-start`，启动带控制权限的服务。
+3. 示例配置已设 `exclusive_control_word = true`。确认相关整字由工作台独占且其余位可清零后，在上一步命令末尾加入 `--enable-start`，启动带控制权限的服务。
 
 ## 本机验证
 

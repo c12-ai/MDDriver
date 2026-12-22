@@ -2,16 +2,43 @@
 host = "127.0.0.1"
 port = 502
 unit = 1
+# 工作台断开连接时写入 false，保留站点和历史。重连前会试读。
+enabled = true
+# 以下单位为毫秒。空闲复用设为 0 时每次监控读取后关闭连接。
+connect_ms = 1200  # 100–5000
+response_ms = 1200 # 100–1500
+idle_ms = 15000    # 0–60000
+poll_ms = 250      # 100–10000
 database = "e350.sqlite3"
 
-# 仅此电脑可修改连接、采集站号和操作电批。默认使用工控机本机。
+# 授权设备并保存完整参数后，机器人连接可用时默认自动握手。启动前仍须核对停机及 REQ 归零。
+robot_timeout_ms = 30000 # 1000–120000
+robot_cap_steps = false  # 网页保存为 true，允许在启动前降低高于目标转速的第一、三步
+# 下面三项是页面默认值。核对设备后点“保存为默认值”写入，未保存时不自动启用握手。
+# robot_torque = 1400    # 1.400 N·m
+# robot_angle = 72000    # 7200°，单位 0.1°
+# robot_speed = 600      # rpm
+# 认帽可单独手动使用。仅在核对机器人映射后启用机器人认帽。
+robot_pickup_enabled = false
+robot_pickup_speed = -200
+robot_pickup_limit = 800  # 0.800 N·m
+robot_pickup_duration_ms = 3000  # 100–5000 ms
+
+# 手动调试默认值。保存只更新配置文件，实际执行时才下发。
+manual_entry_enabled = true
+manual_entry_speed = 200  # rpm
+manual_entry_angle = 7200 # 720°，单位 0.1°
+manual_entry_limit = 800  # 0.800 N·m
+manual_free_duration_ms = 4000
+
+# 默认使用工控机本机。服务环境变量 MDDRIVER_E350_LAN 可额外开放指定局域网内的设置与控制。
 operator_ip = "127.0.0.1"
 manual = false
-# 真机权限默认关闭。可从本机工作台设置，也可核对下列三项限值后手动配置并改为 true。
+# 真机权限默认关闭。可从工作台设置，也可核对下列三项限值后手动配置并改为 true。
 # 扭矩为 N·m，字符串，最多三位小数。转速为 rpm，整数。以下数值仅用于展示格式。
-# torque_min_nm = "0.100"
-# torque_max_nm = "1.000"
-# max_rpm = 500
+# torque_min_nm = "1.400"
+# torque_max_nm = "1.400"
+# max_rpm = 2000
 
-# 本机管理员删除历史另需在服务环境中配置独立凭据。这里只填环境变量名。
+# 管理员删除历史另需在服务环境中配置独立凭据。这里只填环境变量名。
 # admin_key_env = "MDDRIVER_E350_ADMIN_KEY"

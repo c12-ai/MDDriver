@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from time import sleep, time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -85,6 +85,44 @@ class RenderingTests(unittest.TestCase):
         image, label = cameras._render_ir(np.full((8, 8), 5, np.uint8))
         self.assertEqual(image.shape, (8, 8, 3))
         self.assertIn("IR 8x8", label)
+
+
+class InfraredStartupTests(unittest.TestCase):
+    def setUp(self):
+        found = camera()
+        found.streams["depth"] = StreamSpec("depth", "/dev/depth", "opencv_y16", "Y16 ", 640, 400, 15, "depth")
+        found.streams["ir"] = StreamSpec("ir", "/dev/ir", "opencv_grey", "GREY", 640, 400, 15, "ir")
+        with patch.object(cameras, "discover_orbbec_cameras", return_value=[found]):
+            self.hub = CameraHub()
+        self.addCleanup(self.hub.close)
+        self.ir = self.hub.worker("SN1", "ir")
+        self.depth = self.hub.worker("SN1", "depth")
+        self.warm = self.enterContext(patch.object(self.depth, "fresh_frame"))
+        self.ir._clients = 1
+
+    def test_timeout_warms_same_depth_and_reopens_ir_only(self):
+        self.assertIsNone(self.hub.worker("SN1", "rgb").ir_startup_depth)
+        stalled, active = Mock(), Mock()
+        stalled.read.return_value = False, None
+        active.read.return_value = True, np.ones((8, 8), dtype=np.uint8)
+        with patch.object(self.ir, "_open_opencv", side_effect=[stalled, active]), patch.object(
+            self.ir, "_publish", side_effect=lambda *args: self.ir._stop_event.set()
+        ) as publish:
+            self.ir._run_opencv(self.ir._stop_event, self.ir.spec)
+        publish.assert_called_once()
+        self.warm.assert_called_once_with(timeout=1.0)
+        stalled.release.assert_called_once()
+        active.release.assert_called_once()
+
+    def test_stalled_ir_recovery_is_bounded(self):
+        cap = Mock()
+        cap.read.return_value = False, None
+        self.warm.side_effect = CameraError(503, "no depth")
+        with patch.object(self.ir, "_open_opencv", return_value=cap):
+            self.ir._run_opencv(self.ir._stop_event, self.ir.spec)
+        self.assertEqual(cap.release.call_count, 3)
+        self.assertEqual(self.warm.call_count, 2)
+        self.assertIn("timed out", self.ir.status()["error"])
 
 
 class CameraHubTests(unittest.TestCase):

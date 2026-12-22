@@ -610,7 +610,7 @@ class VisionWorkflowTests(unittest.TestCase):
         self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
         self.assertEqual(self.api("GET", "/api/health")[1]["mode"], "managed")
         programs = self.api("GET", "/api/programs")[1]["programs"]
-        self.assertEqual(programs[-1]["program_id"], 14)
+        self.assertEqual(programs[-1]["program_id"], 15)
         self.assertEqual(self.request("GET", "/preview.js")[0], 200)
         self.assertEqual(self.api("GET", "/api/nope")[0], 404)
 

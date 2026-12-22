@@ -40,6 +40,7 @@ from .web import (
     ROBOT_POST,
     STATIC,
     TASK_ASSETS,
+    TASK_SUBMISSIONS,
     DeviceService,
     MDDriverRuntime,
 )
@@ -70,6 +71,7 @@ POST_SUMMARIES = {
     "/api/agv/navigate": "下发 AGV 站点导航（流程模式下带联锁）",
     "/api/agv/control": "AGV 暂停、恢复、取消导航或清错",
     "/api/tasks": "提交队列任务（program、home、navigate、vision）",
+    "/api/tasks/program-15": "提交程序 15 任务（当前工位执行，不自动导航）",
     "/api/tasks/reorder": "调整等待任务顺序",
     "/api/tasks/cancel": "取消等待中的任务",
     "/api/tasks/pause": "暂停任务调度",
@@ -309,6 +311,11 @@ class GuardMiddleware:
             return
         denied = self._denied(scope, headers)
         if denied is not None:
+            if scope["method"] == "POST" and path.startswith("/e350/api/"):
+                from .e350 import events
+
+                with events.operation(headers.get("x-e350-trace")):
+                    events.emit("access_denied", http=403)
             reply = json_response(HTTPStatus.FORBIDDEN, self.runtime.robot_error_payload(denied))
             await reply(scope, receive, guarded_send)
             return
@@ -678,7 +685,7 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
             app.router.add_api_route(
                 path,
                 post_handler,
-                callbacks=callbacks("task_update") if path == "/api/tasks" else None,
+                callbacks=callbacks(TASK_SUBMISSIONS[path]) if path in TASK_SUBMISSIONS else None,
                 methods=["POST"],
                 tags=[tag],
                 summary=POST_SUMMARIES.get(path, f"POST {path}"),
@@ -741,6 +748,10 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
         assets = TASK_ASSETS if managed else ASSETS
         if path in assets:
             filename, media_type = assets[path]
+            if path == "/tasks":
+                from .e350.routes import render_panel
+
+                return render_panel(STATIC / filename)
             return Response((STATIC / filename).read_bytes(), media_type=media_type)
         return call(path, "not_found")
 

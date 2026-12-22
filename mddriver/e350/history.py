@@ -10,9 +10,14 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
+from . import events
 from .telemetry import ExceptionResponse, result_name
 
 PAGE = 12
+
+
+class ControlBusy(RuntimeError):
+    """The controller temporarily owns the connection for an operation."""
 
 
 class Store:
@@ -219,6 +224,7 @@ class Recorder:
                 if counter() != value:
                     return  # a newer completion arrived mid-read, resample
             self.store.commit(device, unit, value, stamp, payload)
+            events.emit("recording_counter", unit=unit, before=prev, after=value, result=payload is not None)
 
     def run(self):
         while not self.stop.is_set():
@@ -228,6 +234,7 @@ class Recorder:
                 with self.lock:
                     if unit not in self.units:
                         continue
+                    previous = self.states.get(unit)
                     try:
                         self.poll(unit)
                         self.states[unit] = "采集中"
@@ -235,7 +242,11 @@ class Recorder:
                         self.states[unit] = str(exc)
                     except sqlite3.Error:
                         self.states[unit] = "数据库写入失败"
+                    except ControlBusy:
+                        self.states[unit] = "电批操作中，暂缓采集"
                     except (OSError, ValueError, KeyError, RuntimeError):
                         self.states[unit] = "等待设备连接"
+                    if previous != self.states[unit]:
+                        events.emit("recording", unit=unit, status=self.states[unit])
                 self.stop.wait(0.01)
-            self.stop.wait(0.25 if "采集中" in self.states.values() else 1)
+            self.stop.wait(self.monitor.interval if "采集中" in self.states.values() else max(1, self.monitor.interval))

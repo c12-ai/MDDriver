@@ -121,7 +121,7 @@ def validate_navigation_options(max_speed: object, angle: object, method: object
 
 @dataclass(frozen=True)
 class AgvConfig:
-    host: str = "192.168.0.144"
+    host: str = "192.168.0.145"
     status_port: int = DEFAULT_STATUS_PORT
     control_port: int = DEFAULT_CONTROL_PORT
     navigation_port: int = DEFAULT_NAVIGATION_PORT

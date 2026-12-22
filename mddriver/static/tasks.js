@@ -396,7 +396,10 @@ function renderRobotControls() {
     button.disabled = Boolean(reason);
     button.title = reason;
   }
-  renderBlocker('robot-control-hint', blocked || (status?.paused ? reasons.resume : ''));
+  const missing = ['stop', 'pause'].filter(key => !Number.isInteger(config?.inputs?.[key]));
+  const mappingHint = config?.session_connected && missing.length
+    ? missing.map(key => reasons[key]).join('，') + '。请核对 Elements 远程模式映射。' : '';
+  renderBlocker('robot-control-hint', [blocked || (status?.paused ? reasons.resume : ''), mappingHint].filter(Boolean).join(' '));
 }
 
 function taskText(task) {
@@ -439,9 +442,44 @@ function moveTask(previousOrder, index, offset) {
   submit('/api/tasks/reorder', { task_ids: order, expected_order: previousOrder }, '正在调整等待顺序…');
 }
 
+function renderControlLock() {
+  const config = robot.config;
+  const panel = byId('control-lock');
+  panel.hidden = !config?.control_locked;
+  if (panel.hidden) return;
+  const failure = config.startup_failure;
+  const inputs = config.inputs;
+  const outputs = config.outputs;
+  const last = failure?.last;
+  byId('lock-title').textContent = failure
+    ? `程序 ${failure.program_id} · 未确认「${failure.stage}」 · 诊断号 ${failure.trace}`
+    : '机器人控制结果未确认，后续启动已锁定';
+  let signals = '';
+  let check = '';
+  if (failure) {
+    const ack = failure.start_acknowledged;
+    const receipt = ack === null ? '未发出启动写入' : ack ? '启动写入已应答' : '启动写入应答未知';
+    signals = `${receipt} · 启动流程耗时 ${failure.elapsed_ms} ms`;
+    if (last) {
+      signals += `。最后反馈为工程 ID ${last.plan_id ?? '未知'}，请求 BitOut${outputs.request}=${Number(last.request)}，`
+        + `运行 BitOut${outputs.running}=${Number(last.running)}，远程 BitOut${outputs.remote}=${Number(last.remote)}。`;
+    } else signals += '。未取得有效反馈。';
+    if (failure.before_id === failure.program_id) {
+      check = `启动前工程 ID 已是 ${failure.program_id}，相同的回读值无法证明本次确认生效。`;
+    }
+    check += `请在 Elements 核对确认程序 BitIn${inputs.validate}、允许运动 BitIn${inputs.allow_move} 和启动程序 BitIn${inputs.start}。`;
+  }
+  renderBlocker('lock-signals', signals);
+  renderBlocker('lock-check', check);
+  const count = queue.pending.length;
+  const impact = count ? `取消 ${count} 条等待任务并` : '';
+  byId('lock-recovery').textContent = `请勿重复下发。「恢复调度」无法解锁。现场确认设备停稳、输入无误后，「清空任务并恢复」会${impact}解除控制锁、恢复调度。使用电批前请重新核对握手是否就绪。`;
+}
+
 function renderQueue() {
   byId('task-queue').hidden = queue === null;
   if (!queue) return;
+  renderControlLock();
   byId('queue-recover').disabled = pending || Boolean(queue.active) || serverTask?.http_status === null
     || !robot.config || !agv.config;
   const key = JSON.stringify([queue, programs, pending]);

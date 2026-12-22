@@ -18,6 +18,14 @@ from .config import (
 )
 from .modbus import ModbusClient, ModbusError, ModbusResponseError
 
+# Application-side minimum dwell times after acknowledged writes (seconds).
+# IntOut0 can retain the previous ID, so its value alone must never shorten a pulse.
+_PLAN_SETUP = 0.050
+_VALIDATE_HIGH = 0.120
+_REPEAT_VALIDATE_HIGH = 0.200
+_VALIDATE_LOW = 0.080
+_ALLOW_MOVE_LEAD = 0.100
+
 
 @dataclass(frozen=True)
 class RobotStatus:
@@ -477,6 +485,23 @@ class RobotController:
             status = self._read(client)
             return status
 
+        def hold_inputs(seconds: float, *, check_id: bool = False, check_request: bool = False) -> RobotStatus:
+            """Keep the current word unchanged and sample again after the full dwell."""
+            until = monotonic() + seconds
+            while True:
+                remaining = until - monotonic()
+                if remaining > 0:
+                    sleep(min(remaining, config.poll_interval, 0.050))
+                final_sample = monotonic() >= until
+                current = read()
+                _check_status(current, motor=True)
+                if check_request and not current.request:
+                    raise StartRejected("确认前机器人已撤销程序请求")
+                if check_id and current.plan_id != config.plan_id:
+                    raise StartRejected("确认后的工程 ID 已变化")
+                if final_sample:
+                    return current
+
         def wait_for(
             description: str,
             ready: Callable[[RobotStatus], bool],
@@ -623,20 +648,22 @@ class RobotController:
                                 )
                     complete_step()
 
+                    before_confirm = hold_inputs(_PLAN_SETUP, check_request=True)
+                    repeated = config.plan_id in (initial.plan_id, before_confirm.plan_id)
                     set_bit(inputs.validate, True)
-                    wait_for(
-                        "工程 ID 回读",
-                        lambda state: state.plan_id == config.plan_id,
-                        motor=True,
-                    )
+                    echo = hold_inputs(_REPEAT_VALIDATE_HIGH if repeated else _VALIDATE_HIGH)
+                    if echo.plan_id != config.plan_id:
+                        wait_for(
+                            "工程 ID 回读",
+                            lambda state: state.plan_id == config.plan_id,
+                            motor=True,
+                        )
                     set_bit(inputs.validate, False)
+                    hold_inputs(_VALIDATE_LOW, check_id=True)
                     complete_step()
 
-                    verified = read()
-                    _check_status(verified, motor=True)
-                    if verified.plan_id != config.plan_id:
-                        raise StartRejected("确认后的工程 ID 已变化")
                     set_bit(inputs.allow_move, True)
+                    hold_inputs(_ALLOW_MOVE_LEAD, check_id=True)
                     start_attempted = True
                     set_bit(inputs.start, True)
                     wait_for(

@@ -1,12 +1,12 @@
 # 按 flexiv_modbusTcp-IO_v2.0.0_2026-05-11.xlsx（New GPIO Protocol v2.0）。真机需要按 Elements 的实际值逐项核对。
 # v2.0.0 中 BitIn0–255 固定写 HR 4–19，IntIn0 固定写 HR 20–21，IntIn3 固定写 HR 26–27。
-host = "192.168.0.145"
+host = "192.168.0.144"
 port = 502
 unit_id = 1
 plan_id = 1
 route_index = 3
-# 只有工作台独占所用控制字、且允许其余位写 0 时才设为 true。
-exclusive_control_word = false
+# 现场机械臂默认由 MDDriver 独占 HR4，未绑定位写 0。共享控制字时须设为 false。
+exclusive_control_word = true
 
 [inputs]
 start = 0

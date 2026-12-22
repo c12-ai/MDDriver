@@ -1,4 +1,4 @@
-"""MDDriver's E350 client settings. Only the endpoint and task 0 limits are editable."""
+"""Persistent E350 client settings and operator form defaults."""
 
 import json
 import os
@@ -9,7 +9,58 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .drive import policy
+from .drive import check_entry, check_pickup, policy
+
+TCP_DEFAULTS = {"connect_ms": 1200, "response_ms": 1200, "idle_ms": 15000, "poll_ms": 250}
+
+
+def process_defaults(settings):
+    """Form values in register units. Never use unsaved presets to arm the robot."""
+    pickup = {
+        "speed": settings.get("robot_pickup_speed", -200),
+        "limit": settings.get("robot_pickup_limit", 800),
+        "duration_ms": settings.get("robot_pickup_duration_ms", 3000),
+    }
+    entry = {
+        "speed": settings.get("manual_entry_speed", 200),
+        "angle": settings.get("manual_entry_angle", 7200),
+        "limit": settings.get("manual_entry_limit", 800),
+    }
+    duration = settings.get("manual_free_duration_ms", 4000)
+    enabled = settings.get("manual_entry_enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError("manual_entry_enabled 需要布尔值")
+    if type(duration) is not int or not 100 <= duration <= 5000:
+        raise ValueError("manual_free_duration_ms 需要 100–5000 ms 整数")
+    check_pickup(pickup, {"rpm": 2000, "maximum": 65535})
+    check_entry({"entry": entry, "speed": 2000, "angle": 3600000, "torque": 65535})
+    return {
+        "torque": settings.get("robot_torque", 1400),
+        "angle": settings.get("robot_angle", 72000),
+        "speed": settings.get("robot_speed", 600),
+        "pickup": pickup,
+        "entry": entry,
+        "entry_enabled": enabled,
+        "free_duration_ms": duration,
+        "bounds": {
+            "torque_min_nm": settings.get("torque_min_nm", "1.400"),
+            "torque_max_nm": settings.get("torque_max_nm", "1.400"),
+            "max_rpm": settings.get("max_rpm", 2000),
+        },
+    }
+
+
+def timing(settings):
+    values = {key: settings.get(key, default) for key, default in TCP_DEFAULTS.items()}
+    for key, low, high in (
+        ("connect_ms", 100, 5000),
+        ("response_ms", 100, 1500),
+        ("idle_ms", 0, 60000),
+        ("poll_ms", 100, 10000),
+    ):
+        if type(values[key]) is not int or not low <= values[key] <= high:
+            raise ValueError(f"{key} 需要 {low}–{high} ms 整数")
+    return values
 
 
 def address(host, port, unit):

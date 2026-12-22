@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from .agv import AgvDispatchUnknown, AgvRejected, AgvStatus
 from .programs import PROGRAMS, validate_int3, validate_program
 from .robot import RobotController, RobotStatus, StartRejected
+from .startup_diagnostics import record_startup
 from .workflow import ACTIVE_NAVIGATION, IDLE_PROGRAM, Navigation, ProgramStopped, WorkflowUnknown
 
 if TYPE_CHECKING:
@@ -23,6 +24,11 @@ class WorkflowExecution:
 
     def _task_progress(self, message: str) -> None:
         pass
+
+    def _check_tool_idle(self) -> None:
+        tool = self.server.e350
+        if tool and tool.motion_blocked():
+            raise StartRejected("电批操作、握手未结束或停止未确认")
 
     def _execute_program(
         self, program_id: object, int2: object, int3: object = None, *, force_calibration: bool = False
@@ -119,6 +125,7 @@ class WorkflowExecution:
         controller = self._require_start_connection(connection)
         vehicle = self._preflight_vehicle(f"程序 {program_id} 下发前")
         with self.server.operation:
+            self._check_tool_idle()
             self._check_robot_stop(controller)
             self._robot_stop_count = controller.stop_count
             robot = controller.read_status()
@@ -127,9 +134,14 @@ class WorkflowExecution:
                 workflow.force_calibration()
             routes = workflow.prepare_program(PROGRAMS[program_id], int2, robot, vehicle, connection.id, int3)
             connection.feedback.save(None)
+            started_at = monotonic()
             result = controller.start(routes=routes, plan_id=program_id)
+            elapsed_ms = round((monotonic() - started_at) * 1000)
             workflow.record_start(program_id, result["outcome"], self._workflow_connection())
         result.update(program_id=program_id, int2=int2, int3=int3, bool12=routes[-1].value)
+        diagnostic = record_startup(controller.config, program_id, robot, result, elapsed_ms)
+        if result["outcome"] == "unknown":
+            self.server.startup_failure = diagnostic
         return result
 
     def _workflow_connection(self) -> tuple[int, int]:
@@ -234,6 +246,7 @@ class WorkflowExecution:
         with self.server.agv_operation:
             fresh = agv.read_status()
             robot = self._workflow_robot_status()
+            self._check_tool_idle()
             if workflow.prepare_navigation(robot, fresh, connection) != source:
                 raise AgvRejected("准备导航期间 AGV 站点发生变化")
             try:

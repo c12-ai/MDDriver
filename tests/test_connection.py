@@ -19,8 +19,10 @@ class InputIntegerBaseTests(unittest.TestCase):
     def test_toml_example_uses_fixed_v2_int_base(self):
         example = Path(__file__).resolve().parents[1] / "robot.example.toml"
         config = load_robot_config(example)
-        self.assertEqual(config.host, "192.168.0.145")
+        self.assertEqual(config.host, "192.168.0.144")
         self.assertEqual(RobotConfig().host, config.host)
+        self.assertTrue(config.exclusive_control_word)
+        self.assertTrue(RobotConfig().exclusive_control_word)
         self.assertEqual((config.input_int_base, config.route_address), (20, 26))
         original = example.read_text()
         with TemporaryDirectory() as directory:
@@ -31,6 +33,23 @@ class InputIntegerBaseTests(unittest.TestCase):
             path.write_text("input_int_base = 24\n" + original)
             with self.assertRaises(ValueError):
                 load_robot_config(path)
+
+    def test_station_ownership_survives_reload_and_reconnect_but_not_rebinding(self):
+        example = Path(__file__).resolve().parents[1] / "robot.example.toml"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "robot.toml"
+            path.write_text(example.read_text().replace("exclusive_control_word = true", ""))
+            station = load_robot_config(path)
+            self.assertTrue(station.exclusive_control_word)
+            self.assertTrue(parse_robot_connection({"host": station.host}, station).exclusive_control_word)
+            for changes in ({"host": "127.0.0.1"}, {"port": 503}, {"unit_id": 2},
+                            {"inputs": {**asdict(station.inputs), "start": 16}}):
+                with self.subTest(changes=changes):
+                    actual = parse_robot_connection({"host": station.host, **changes}, station)
+                    self.assertFalse(actual.exclusive_control_word)
+            path.write_text(example.read_text().replace("exclusive_control_word = true", "exclusive_control_word = false"))
+            disabled = load_robot_config(path)
+            self.assertFalse(parse_robot_connection({"host": disabled.host}, disabled).exclusive_control_word)
 
     def test_last_route_index_maps_to_int_in_15(self):
         config = parse_robot_connection(

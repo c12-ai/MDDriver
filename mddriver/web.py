@@ -1,4 +1,5 @@
 import logging
+import os
 import socket
 from collections.abc import Callable
 from contextlib import suppress
@@ -74,8 +75,9 @@ ROBOT_POST = {
 AGV_POST = {"/api/agv/connection/save", "/api/agv/connection", "/api/agv/settings", "/api/agv/disconnect", "/api/agv/navigate", "/api/agv/control"}
 AGV_NAVIGATION_CONTROLS = ("pause", "resume", "cancel")
 DIRECT_TASKS = {"/api/programs/start", "/api/agv/navigate"}
+TASK_SUBMISSIONS = {"/api/tasks": "task_update", "/api/tasks/program-15": "program_15_update"}
 QUEUE_POST = {
-    "/api/tasks",
+    *TASK_SUBMISSIONS,
     "/api/tasks/reorder",
     "/api/tasks/cancel",
     "/api/tasks/pause",
@@ -249,6 +251,10 @@ class MDDriverRuntime:
             raise ValueError("指定局域网地址时须配置访问网段，全部接口监听须启用流程 API")
         self.listen = listen
         self.managed = managed
+        forward_port = os.getenv("MDDRIVER_LOOPBACK_PORT") if managed else None
+        self.loopback_port = int(forward_port) if forward_port else None
+        if self.loopback_port is not None and not 1 <= self.loopback_port <= 65535:
+            raise ValueError("MDDRIVER_LOOPBACK_PORT 必须为 1–65535")
         self.robot_path = robot_path if managed and can_configure else None
         self.agv_path = agv_path if managed and can_configure_agv else None
         self.lan_network = lan_network
@@ -273,6 +279,7 @@ class MDDriverRuntime:
         self.vision = VisionCoordinator(self._publish_vision, self.webhooks) if managed else None
         self.workflow = Workflow() if managed else None
         self.workflow_command = Lock()
+        self.startup_failure: dict | None = None
         self._task_report: TaskReport | None = None
         self.task_queue: TaskQueue | None = None
         self._stop_robot_keepalive = Event()
@@ -312,6 +319,9 @@ class MDDriverRuntime:
         allowed = (f"{listen}{suffix}",)
         if network is None and listen == "127.0.0.1":
             allowed += (f"localhost{suffix}",)
+            # An SSH tunnel can use a different local port. Never accept its Host from a LAN peer.
+            if self.loopback_port and client_ip == local_ip == "127.0.0.1":
+                allowed += (f"127.0.0.1:{self.loopback_port}",)
         if len(hosts) == 1 and hosts[0] in allowed:
             return hosts[0]
         return None
@@ -377,6 +387,9 @@ class MDDriverRuntime:
             config["can_save_endpoint"] = self.robot_path is not None
             if self.workflow is not None:
                 config.update(manual_write_allowed=False, program_api=True)
+                locked = connection.controller is not None and connection.controller.blocked_reason is not None
+                config["control_locked"] = locked
+                config["startup_failure"] = self.startup_failure if locked else None
         return config
 
     def robot_push(self) -> dict:
@@ -431,6 +444,8 @@ class MDDriverRuntime:
         while not self._stop_robot_keepalive.wait(delay):
             delay = self._keep_robot_once()
             self._keep_agv_once()
+            if self.e350:
+                self.e350.maintain_handshake(self)
 
     def _keep_robot_once(self) -> float:
         if self.command_pending.locked() or not self.operation.acquire(blocking=False):
@@ -733,9 +748,8 @@ class DeviceService(WorkflowExecution):
                     self._error(HTTPStatus.CONFLICT, "设备操作正在进行")
                     return
                 try:
-                    state = tool.controller.state() if tool.controller else None
-                    if state and (state["busy"] or state["uncertain"]):
-                        self._error(HTTPStatus.CONFLICT, "E350 调试中或停止未确认，请先核对电批状态")
+                    if tool.motion_blocked():
+                        self._error(HTTPStatus.CONFLICT, "E350 操作、握手未结束或停止未确认，请先核对电批状态")
                         return
                     self._post(payload)
                 finally:
@@ -848,7 +862,11 @@ class DeviceService(WorkflowExecution):
             self._error(HTTPStatus.NOT_FOUND, "流程 API 未启用任务队列")
             return
         try:
-            if self.path == "/api/tasks":
+            if self.path in TASK_SUBMISSIONS:
+                if self.path == "/api/tasks/program-15":
+                    if payload.keys() - {"confirmed", "request_id", "callback_url", "force_calibration"}:
+                        raise ValueError("程序 15 专用接口仅接受 confirmed、request_id、callback_url 和 force_calibration")
+                    payload = {**payload, "kind": "program", "program_id": 15}
                 task = queue.submit(payload)
                 self._json(
                     HTTPStatus.ACCEPTED,
@@ -915,6 +933,7 @@ class DeviceService(WorkflowExecution):
                 workflow.require_robot_stopped(RobotStatus(**arm_status))
                 count = queue.recover(expected_order)
                 arm.blocked_reason = None
+                server.startup_failure = None
                 workflow.record_recovery()
                 server.task_report = None
         except (StartRejected, AgvRejected) as exc:

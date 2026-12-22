@@ -54,7 +54,7 @@ class Outputs:
 
 @dataclass(frozen=True)
 class RobotConfig:
-    host: str = "192.168.0.145"
+    host: str = "192.168.0.144"
     port: int = 502
     unit_id: int = 1
     plan_id: int = 1
@@ -64,7 +64,7 @@ class RobotConfig:
     poll_interval: float = 0.08
     inputs: Inputs = Inputs()
     outputs: Outputs = Outputs()
-    exclusive_control_word: bool = False
+    exclusive_control_word: bool = True
 
     def __post_init__(self) -> None:
         if type(self.exclusive_control_word) is not bool:
@@ -314,6 +314,11 @@ def _parse_robot_settings(data: dict, base: RobotConfig | None = None) -> dict:
         values["outputs"] = _parse_bits(data, Outputs, "outputs")
     else:
         values["outputs"] = fallback.outputs
+    if "exclusive_control_word" not in data:
+        # A different station or set of control words needs separate confirmation.
+        selected = RobotConfig(**values)
+        if selected.unit_id != fallback.unit_id or selected.control_addresses != fallback.control_addresses:
+            values["exclusive_control_word"] = False
     return values
 
 
@@ -340,7 +345,10 @@ def _connection_fields(
             if name not in data or not _int_between(data[name], minimum, maximum):
                 raise ValueError(f"{label}必须填写 {minimum}–{maximum} 的整数")
     values = {"host": str(address), "port": port}
-    values.update(_parse_robot_settings(data, base))
+    known = base or RobotConfig()
+    values.update(_parse_robot_settings(data, known))
+    if "exclusive_control_word" not in data and (str(address), port) != (known.host, known.port):
+        values["exclusive_control_word"] = False
     return values
 
 

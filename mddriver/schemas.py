@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .programs import PROGRAMS
+
 
 class Doc(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -55,7 +57,7 @@ class RobotConnectionRequest(Doc):
     """建立机械臂 Modbus TCP 连接或切换地址（已连接时须先断开才能换地址）。"""
 
     model_config = ConfigDict(
-        extra="forbid", json_schema_extra={"examples": [{"connection_id": 101, "host": "192.168.0.145", "port": 502}]}
+        extra="forbid", json_schema_extra={"examples": [{"connection_id": 101, "host": "192.168.0.144", "port": 502}]}
     )
     connection_id: int = ConnectionId
     reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")
@@ -133,7 +135,7 @@ class RobotWriteRequest(Doc):
 
 PROGRAM_INT2 = (
     "程序 2：0 关机 / 1 开机（默认 1）；程序 3、7、10：1–18；程序 4、5、8、9：标准盘 1–11；"
-    "程序 6：1–3；程序 11：1–2；程序 13、14：水盘 12–18。"
+    "程序 6：1–3；程序 11：1–2；程序 13、14：水盘 12–18。程序 15 不使用 int2。"
 )
 
 
@@ -149,8 +151,8 @@ class ProgramStartRequest(Doc):
     program_id: int = Field(
         ...,
         ge=1,
-        le=14,
-        description="程序 ID：1 IDLE、2 电源、3–11 取放盘、12 视觉拍照、13 放水盘到 Stage、14 从 Stage 取水盘。",
+        le=max(PROGRAMS),
+        description="程序 ID：1 IDLE、2 电源、3–11 取放盘、12 视觉拍照、13 放水盘到 Stage、14 从 Stage 取水盘、15 当前工位直接执行。",
     )
     int2: int | None = Field(None, description=PROGRAM_INT2)
     int3: int | None = Field(None, description="程序 12：1 开关机拍照（默认）/ 2 stage 放入检测。")
@@ -175,7 +177,7 @@ class AgvConnectionRequest(Doc):
     """建立 AGV（SEER）5 通道连接或切换地址。"""
 
     model_config = ConfigDict(
-        extra="forbid", json_schema_extra={"examples": [{"connection_id": 102, "host": "192.168.0.144"}]}
+        extra="forbid", json_schema_extra={"examples": [{"connection_id": 102, "host": "192.168.0.145"}]}
     )
     connection_id: int = ConnectionId
     reconnect: bool = Field(False, description="同一地址也重新建立 TCP 会话。")
@@ -228,6 +230,16 @@ class AgvControlRequest(Doc):
 
 
 # ---------------------------------------------------------------------------------------------- task queue requests
+class Program15TaskRequest(Doc):
+    """在当前工位提交程序 15。沿用队列、设备联锁和标定逻辑，不写 IntIn2 或 IntIn3。"""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"confirmed": True, "request_id": "program-15-001"}]})
+    confirmed: bool = Confirmed
+    request_id: str | None = Field(None, min_length=1, max_length=128, description="幂等重试 ID。")
+    callback_url: str | None = Field(None, description="可选，必须与服务端回调地址白名单完全匹配。")
+    force_calibration: bool = Field(False, description="强制力控标定。")
+
+
 class QueueTaskSubmitRequest(Doc):
     """登记一条队列任务。kind 决定可用字段：program / home / navigate / vision。"""
 
@@ -239,7 +251,7 @@ class QueueTaskSubmitRequest(Doc):
     confirmed: bool = Confirmed
     request_id: str | None = Field(None, min_length=1, max_length=128, description="幂等重试 ID。")
     callback_url: str | None = Field(None, description="可选，必须与服务端回调地址白名单完全匹配。")
-    program_id: int | None = Field(None, ge=1, le=14, description="program / vision：程序 ID（vision 为 11 或 12）。")
+    program_id: int | None = Field(None, ge=1, le=max(PROGRAMS), description="program / vision：程序 ID（vision 为 11 或 12）。")
     int2: int | None = Field(None, description=PROGRAM_INT2)
     int3: int | None = Field(None, description="程序 12：1 或 2。")
     force_calibration: bool | None = Field(None, description="强制力控标定。")
@@ -352,6 +364,16 @@ class PlatesResponse(Reply):
     plates: list[PlateInfo]
 
 
+class StartupFailure(Reply):
+    trace: str
+    program_id: int
+    stage: str
+    elapsed_ms: int
+    before_id: int | None
+    start_acknowledged: bool | None = Field(description="启动位置位的写应答。null 表示未发送，不能据此判断程序已运行。")
+    last: dict[str, int | bool | None] | None = Field(description="本次启动期间最后一次有效反馈，并非实时状态。")
+
+
 class RobotConfigResponse(Reply):
     connection_id: int
     can_configure: bool
@@ -379,6 +401,8 @@ class RobotConfigResponse(Reply):
     start_allowed: bool
     manual_write_allowed: bool
     blocked_reason: str | None
+    control_locked: bool = Field(False, description="操作结果未知时锁定后续启动，单独恢复调度无法解除。")
+    startup_failure: StartupFailure | None = Field(None, description="当前控制锁对应的启动诊断。核对并恢复控制后清除。")
     program_api: bool | None = Field(None, description="仅流程模式返回 true。")
 
 
@@ -497,6 +521,7 @@ POST_MODELS: dict[str, tuple[type[BaseModel], int]] = {
     "/api/agv/navigate": (AgvNavigateRequest, 200),
     "/api/agv/control": (AgvControlRequest, 200),
     "/api/tasks": (QueueTaskSubmitRequest, 202),
+    "/api/tasks/program-15": (Program15TaskRequest, 202),
     "/api/tasks/reorder": (TaskReorderRequest, 200),
     "/api/tasks/cancel": (TaskCancelRequest, 200),
     "/api/tasks/pause": (EmptyObjectRequest, 200),

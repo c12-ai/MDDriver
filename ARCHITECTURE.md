@@ -7,7 +7,7 @@
 ### 核心设计原则
 
 1. **安全优先（Fail-Safe by Default）**：
-   - 机械臂默认只读模式；只有在确认控制字独占且未绑定位允许清零（`exclusive_control_word=true`）并勾选现场确认后，才允许下发启动握手。
+   - 现场机械臂默认独占 HR4（`exclusive_control_word=true`），未绑定位允许清零。启动仍须通过操作确认和设备状态检查。固定配置的非托管服务需另加 `--enable-start`。
    - 传输层严格关闭自动重试（`retries=0`）与断线静默自动重连，避免网络抖动造成写指令重放或未知状态下的二次动作。
    - 机械臂进入启动关键阶段或写后失联时触发 `unknown` 结果并永久锁定当前进程（`blocked_reason`），强制人工核对现场后重启服务。
    - AGV 导航下发前自动校验物理急停、驱动急停与软急停状态，任一激活即拒绝下发移动指令。
@@ -83,7 +83,7 @@ MDDriver/
 │   ├── api_fastapi.py             # FastAPI 应用：全部 /api/*、/api/v1/*、/preview*、页面与 SSE 事件流，GuardMiddleware 安全层
 │   ├── webhooks.py               # 每个允许的目标各有一个后台发送线程，独立短连接和退避重试
 │   ├── webhook_store.py          # SQLite 回调登记、序号、状态与重启恢复
-│   ├── e350/                     # 电批 TCP 客户端、任务 0 控制、历史采集与查询
+│   ├── e350/                     # 电批 TCP 客户端、通信直启、机器人布尔握手、历史采集与查询
 │   ├── events.py                  # EventBus：工作线程 → asyncio 订阅者的线程安全事件扇出（SSE 与异步长轮询）
 │   ├── vision.py                  # 视觉握手（程序 11/12）、CaptureStore（条数 + 256 MiB 字节双上限）
 │   ├── cameras.py                 # 奥比中光相机枢纽、预览开关、CameraHubProtocol
@@ -124,7 +124,7 @@ MDDriver/
 | **O→T · 写 `FC10`** | FloatIn（32 × float） / Reserved | `52–371` | 完整 RX 共 372 寄存器（744 字节） |
 
 - **单事务状态采样**：每次连接、手动刷新、自动轮询与握手采样仅发送 **1 条 FC03 请求**：从 `HR 202` 连续读取 `18` 个字（`HR 202–219`），一次性覆盖全部 256 路 `BitOut` 与工程 ID `IntOut0`。
-- **整字写策略**：由于 FC03 仅返回机器人输出（无法回读 PLC 输入字），`RobotController` 仅对配置中涉及的控制字（`HR 4–19` 内）进行整字组装与 FC10 写入，并要求操作员显式确认 `exclusive_control_word=true`。
+- **整字写策略**：由于 FC03 仅返回机器人输出（无法回读 PLC 输入字），`RobotController` 仅对配置中涉及的控制字（`HR 4–19` 内）进行整字组装与 FC10 写入，要求 `exclusive_control_word=true`。更换工作台上的机械臂地址后需重新确认独占。
 
 ### 4.2 传输层安全机制（`mddriver/modbus.py`）
 
@@ -170,15 +170,19 @@ sequenceDiagram
     RC->>PLC: FC10 写 HR 20+2*route_index (route_value, 有符号 int32)
 
     Note over RC: 步骤 5：确认工程 ID 回读
+    Note over RC: 路由写入应答后至少 50 ms，复核程序请求
     RC->>PLC: FC10 置位 validate = 1
+    Note over RC: 确认高电平至少 120 ms，已是目标 ID 时至少 200 ms
     loop 轮询至 IntOut0 (HR 218–219) == plan_id
         RC->>PLC: FC03 读 HR 202–219
     end
     RC->>PLC: FC10 复位 validate = 0
+    Note over RC: 至少 80 ms，持续核对工程 ID、空闲与联锁状态
 
     Note over RC: 步骤 6：允许运动并启动
     RC->>PLC: FC03 复核状态与 IntOut0 == plan_id
     RC->>PLC: FC10 置位 allow_move = 1
+    Note over RC: 至少 100 ms，启动前再次核对工程 ID、空闲与联锁状态
     Note over RC: 标记 start_attempted = True
     RC->>PLC: FC10 置位 start = 1
     loop 轮询至 running == 1 且 IntOut0 == plan_id
@@ -268,7 +272,7 @@ sequenceDiagram
 ### 6.3 安全防护边界
 
 - **监听地址**。服务默认监听回环地址。流程 API 可监听指定 IPv4 并限制来源网段（`--lan-network`，对所有路径生效），也可使用 `0.0.0.0` 接受所有 IPv4 接口上的连接。
-- **Host 与 Origin 校验**。页面与 `/api/*` 要求单一 `Host` 与请求到达的本机 IPv4 地址和端口匹配，通过 `127.0.0.1` 连接时也接受 `localhost`。`POST` 要求同源 `Origin`，流程 API 也接受程序客户端省略 `Origin`。请求使用 JSON，正文上限为 `8192` 字节。模型接口 `/api/v1/*` 面向程序与跨域模型客户端，仅受网段限制，并且是唯一返回 CORS 头（`Access-Control-Allow-Origin: *`）的路径；设备控制接口永远不返回 CORS 头。
+- **Host 与 Origin 校验**。页面与 `/api/*` 要求单一 `Host` 与请求到达的本机 IPv4 地址和端口匹配，通过 `127.0.0.1` 连接时也接受 `localhost`。流程 API 可用 `MDDRIVER_LOOPBACK_PORT` 指定一个 SSH 转发端口，仅在两端均为 `127.0.0.1` 时接受该回环地址及端口。`POST` 要求同源 `Origin`，流程 API 也接受程序客户端省略 `Origin`。请求使用 JSON，正文上限为 `8192` 字节。模型接口 `/api/v1/*` 面向程序与跨域模型客户端，仅受网段限制，并且是唯一返回 CORS 头（`Access-Control-Allow-Origin: *`）的路径；设备控制接口永远不返回 CORS 头。
 - **响应安全头**：所有响应统一注入 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`。
 
 ---
@@ -296,7 +300,10 @@ sequenceDiagram
 
 - 任务登记时在 SQLite 同一事务内写入请求编号、目标地址和首个事件。任务线程和视觉协调器在状态改变时记录事件，按任务分配递增序号。投递线程在数据库锁外执行网络 I/O。回调与队列入库失败时拒绝新登记，执行期间记录失败则告警并保留现有设备握手。已有 SSE EventBus 继续使用有界内存队列。任务页通过可选 `?heartbeat=1` 检测长时间静默并恢复查询。
 - 每个回调目标独立调度，重试时沿用同一 ID 和事件正文。确认收照、接受判定、新抓拍或任务结束时，过时的待决通知失效。接收端核对任务状态和抓拍号，以处理已在网络中的旧消息。进程重启后，尚未结束的回调任务登记为 unknown，禁止根据通知重放设备动作。
-- E350 复用 Screw-Driver 的基础款任务 0 控制器、监控和计数采集逻辑，工作台 `/tasks#e350` 通过 `/e350/api` 管理外部 Modbus TCP 连接。未配置时不连接设备。仅在读取计数与结果成功后保存设置，切换目标时撤销原设备的控制授权。TCP/RTU 转换、串口配置和进程管理由外部系统负责。后台采集与手动控制互斥。切换控制模式、拧紧和拧松需要调度暂停、任务空闲、已连接设备通过状态检查。电批调试占用或停止未确认时拒绝恢复调度和直接启动。心跳与停止请求仍可进入。
+- 工作台 `/tasks#e350` 通过 `/e350/api` 管理外部 Modbus TCP 连接。未配置或已断开时不访问设备。仅在读取计数与结果成功后保存连接设置，切换目标时撤销原设备的控制授权。TCP/RTU 转换和网关进程由外部系统负责。后台采集与手动控制互斥。
+- `e350/handshake.py` 在明确启用期间运行独立线程，复用现有机械臂会话和操作锁。BitOut32 必须先归零再上升。BitIn32 表示忙，确认停机后依次发布 BitIn34 结果、清忙、置 BitIn33 完成。请求未撤销时不重复启动。自动路径核对程序和连接状态，使用单调时钟超时，不依赖网页心跳。与手动路径共用驱动器参数写入、启停核对和历史去重。
+- 可选取钉认帽使用 BitOut33，反馈 BitIn35–37。请求保持时自由转，下降沿触发停转。认帽与拧紧互斥，检测转速并核对停机后独立发布认帽结果。结果至少保留 1 秒，不计入拧紧记录。手动和自动共用站点限值与整组读回，机器人无需选择任务号。
+- `e350/parameters.py` 定义任务 0–15 的配方和驱动器全局参数，前端按同一字段表显示单位、精度和限值。按组编辑时核对旧值，单字用 FC06，双字用 FC16，写后读回。手动写入要求调度暂停、任务空闲、已连接设备通过状态检查及当前操作的心跳。电批调试占用或停止未确认时拒绝恢复调度和直接启动。心跳与停止请求仍可进入。
 - 拧紧结果与累计计数在同一个事务写入，管理员按已查询的范围和快照上限清理记录。删除和审计同事务，保留计数游标和 ID 上限。日志与回调使用独立数据库，不随 SSE 订阅结束而停止采集。
 
 ## 8. 测试与验证架构（`tests/`）

@@ -1,8 +1,11 @@
 """FastAPI front end: route coverage, CORS isolation, server-sent events, async long poll and retry_power."""
 
 import json
+import socket
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import replace
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +17,7 @@ from mddriver import agv as agv_module, cameras
 from mddriver.agv import AgvConfig, AgvController, load_agv_config
 from mddriver.cameras import CameraHub, Frame, encode_frame
 from mddriver.config import Inputs, RobotConfig, load_robot_config
+from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
 from mddriver.vision import CaptureStore
 from mddriver.web import WebServer
@@ -26,7 +30,7 @@ BIT_CONTINUE = 84  # coil of BitIn20
 EXPECTED_PATHS = {
     "/api/health", "/api/programs", "/api/plates", "/api/config", "/api/status", "/api/connection",
     "/api/programs/start", "/api/robot/control", "/api/agv/config", "/api/agv/status", "/api/agv/navigate",
-    "/api/tasks", "/api/tasks/{task_id}", "/api/tasks/recover", "/api/preview/state",
+    "/api/tasks", "/api/tasks/program-15", "/api/tasks/{task_id}", "/api/tasks/recover", "/api/preview/state",
     "/api/v1/events", "/api/v1/vision-tasks/{task_id}/events", "/api/v1/vision-tasks/{task_id}",
 }  # fmt: skip
 
@@ -87,6 +91,12 @@ class EventReader:
         raise AssertionError(f"未收到事件 {name}：{self.names()}")
 
     def close(self) -> None:
+        # Wake readline before closing its buffered reader from another thread.
+        sock = self._connection.sock
+        if sock is not None and self._thread.is_alive():
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        self._thread.join(timeout=2)
         self._connection.close()
 
 
@@ -96,7 +106,7 @@ class FastApiServerTests(unittest.TestCase):
         self.enterContext(patch.object(agv_module, "_flexiv_amr", fake_amr_sdk))
         inputs = Inputs(pause=5, stop=1)
         self.robot = self.enterContext(
-            FlexivSimulator(route_index=2, run_seconds=60, inputs=inputs, plans_without_route=(1, 2, 12))
+            FlexivSimulator(route_index=2, run_seconds=60, inputs=inputs, plans_without_route=(1, 2, 12, 15))
         )
         self.vehicle = self.enterContext(SeerSimulator())
         self.hub = FakeCameraHub()
@@ -183,7 +193,7 @@ class FastApiServerTests(unittest.TestCase):
             (path, item["post"]) for path, item in spec["paths"].items() if path.startswith("/api/") and "post" in item
         ]
         legacy = [(p, op) for p, op in posts if not p.startswith("/api/v1/")]
-        self.assertEqual(len(legacy), 21)
+        self.assertEqual(len(legacy), 22)
         for path in ("/api/connection/save", "/api/agv/connection/save"):
             self.assertIn(path, dict(legacy))
         for path, operation in legacy:
@@ -194,9 +204,15 @@ class FastApiServerTests(unittest.TestCase):
                 self.assertTrue(schema["properties"], path)
         start = dict(posts)["/api/programs/start"]["requestBody"]["content"]["application/json"]
         task = dict(posts)["/api/tasks"]["requestBody"]["content"]["application/json"]
-        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 14)
+        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 15)
         choices = task["schema"]["properties"]["program_id"]["anyOf"]
-        self.assertEqual([item["maximum"] for item in choices if item["type"] == "integer"], [14])
+        self.assertEqual([item["maximum"] for item in choices if item["type"] == "integer"], [15])
+        shortcut = dict(posts)["/api/tasks/program-15"]
+        self.assertIn("202", shortcut["responses"])
+        self.assertIn("program_15_update", shortcut["callbacks"])
+        schema = shortcut["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(set(schema["properties"]), {"confirmed", "request_id", "callback_url", "force_calibration"})
+        self.assertEqual(schema["required"], ["confirmed"])
         self.assertEqual(start["example"]["program_id"], 3)
         self.assertIn("202", dict(posts)["/api/tasks"]["responses"])
 
@@ -210,7 +226,7 @@ class FastApiServerTests(unittest.TestCase):
             path = folder / f"{name}.toml"
             if name == "robot":
                 example = (Path(__file__).resolve().parents[1] / "robot.example.toml").read_text()
-                path.write_text(example.replace("exclusive_control_word = false", "exclusive_control_word = true # original"))
+                path.write_text(example.replace("exclusive_control_word = true", "exclusive_control_word = true # original"))
             else:
                 path.write_text('host = "127.0.0.2" # original\nstations = ["LM1", "LM4"]\n')
             original = path.read_bytes()
@@ -389,6 +405,184 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual((final["verdict"], final["task"]["state"]), ("pass", "completed"))
         self.assertTrue(events.closed.wait(10))  # the stream ends with the task
 
+    def test_program_15_shortcut_queues_once_and_writes_only_the_plan_and_control_word(self):
+        from mddriver.webhooks import Webhooks
+        from tests.test_webhooks import endpoint
+
+        receiver, config, url = endpoint(self)
+        self.server.webhooks = Webhooks(config)
+        path = "/api/tasks/program-15"
+        body = {"confirmed": True, "request_id": "cycle-15", "callback_url": url}
+        self.vehicle.model.current_station = "LM4"
+        self.assertEqual(self.api("POST", "/api/tasks/pause", {})[0], 200)
+        code, receipt = self.api("POST", path, body)
+        self.assertEqual(code, 202, receipt)
+        task = receipt["task"]
+        self.assertEqual((task["kind"], task["parameters"]["program_id"], task["state"]), ("program", 15, "queued"))
+        self.assertEqual(receipt["status_url"], f"/api/tasks/{task['id']}")
+        self.assertEqual(self.api("POST", path, body)[1]["task"]["id"], task["id"])
+        generic = {**body, "kind": "program", "program_id": 15}
+        self.assertEqual(self.api("POST", "/api/tasks", generic)[1]["task"]["id"], task["id"])
+        self.assertEqual(self.api("POST", path, {**body, "force_calibration": True})[0], 409)
+        self.assertEqual(self.model.write_log, [])
+        self.assertEqual(self.api("POST", "/api/tasks/resume", {})[0], 200)
+        self.wait_plan(15)
+        self.assertEqual([write for write in self.model.writes if write[0] != 4], [(20, (15, 0))])
+        self.assertTrue(self.model.control_word & (1 << 12))
+        self.assertFalse(any(code == 3051 for code, _ in self.vehicle.model.commands))
+        self.end_plan()
+        wait_until(lambda: self.api("GET", receipt["status_url"])[1]["task"]["state"] == "completed")
+        self.assertEqual(self.api("POST", path, body)[1]["task"]["state"], "completed")
+        self.assertEqual(self.model.writes.count((20, (15, 0))), 1)
+        wait_until(lambda: len(receiver.records) >= 3)
+        events = [json.loads(record[2]) for record in receiver.records]
+        self.assertEqual([event["event"] for event in events], ["task.queued", "task.started", "task.completed"])
+        self.assertEqual({event["task_id"] for event in events}, {task["id"]})
+
+    def test_repeated_program_15_timeout_records_ack_freezes_feedback_and_clears_on_recovery(self):
+        arm = self.server.connection.controller
+        arm.config = replace(arm.config, step_timeout=0.2)
+        self.model.plan_id = 15
+        self.model.program_request = self.model.motor_on = True
+        events = self.stream("/api/v1/events")
+        rise = self.model._rise
+
+        def miss_confirmation(bit):
+            if bit != arm.config.inputs.validate:
+                rise(bit)
+
+        with patch.object(self.model, "_rise", miss_confirmation), self.assertLogs("mddriver.robot.startup") as logs:
+            code, receipt = self.api("POST", "/api/tasks/program-15", {"confirmed": True})
+            self.assertEqual(code, 202, receipt)
+            wait_until(lambda: self.api("GET", "/api/tasks")[1]["paused"])
+        self.assertEqual(len(logs.records), 1)
+        log = json.loads(logs.records[0].getMessage().removeprefix("ROBOT_START "))
+        self.assertEqual(log["outcome"], "unknown")
+        self.assertEqual(log["before_id"], 15)
+        self.assertTrue(log["plan_write"]["ack"])
+        self.assertNotIn("registers", log["last"])
+        writes = log["control_writes"]
+        self.assertEqual([w["high"] for w in writes], [[], [6], [], [], [3], [], [2], [0, 2], [2]])
+        self.assertTrue(all(w["ack"] for w in writes))
+        self.assertEqual([w["ms"] for w in writes], sorted(w["ms"] for w in writes))
+        config = self.api("GET", "/api/config")[1]
+        failure = config["startup_failure"]
+        self.assertTrue(config["control_locked"])
+        self.assertTrue(failure["start_acknowledged"])
+        self.assertEqual(failure["trace"], log["trace"])
+        self.assertTrue(failure["last"]["request"])
+        self.assertFalse(failure["last"]["running"])
+        self.assertEqual(failure["stage"], "允许运动并启动")
+        pushed = events.wait_for("robot", lambda data: data["config"]["startup_failure"] is not None)
+        self.assertEqual(pushed["config"]["startup_failure"], failure)
+        history = self.api("GET", "/api/tasks")[1]["history"]
+        self.assertEqual(history[0]["state"], "unknown")
+        self.assertIn("等待程序运行反馈超时", history[0]["message"])
+
+        # Ordinary resume must not unlock, send another pulse or replace the latched failure.
+        original = list(self.model.write_log)
+        self.model.plan_id = 0
+        self.assertEqual(self.api("POST", "/api/tasks/resume", {})[0], 200)
+        wait_until(lambda: self.api("GET", "/api/tasks")[1]["paused"] is False)
+        self.assertEqual(self.api("GET", "/api/config")[1]["startup_failure"], failure)
+        body = {"confirmed": True, "program_id": 15, "connection_id": config["connection_id"]}
+        self.assertEqual(self.api("POST", "/api/programs/start", body)[0], 409)
+        recover = {
+            "confirmed": True, "expected_order": [], "connection_id": config["connection_id"],
+            "agv_connection_id": self.api("GET", "/api/agv/config")[1]["connection_id"],
+        }
+        self.assertEqual(self.api("POST", "/api/tasks/recover", recover)[0], 200)
+        restored = self.api("GET", "/api/config")[1]
+        self.assertFalse(restored["control_locked"])
+        self.assertIsNone(restored["startup_failure"])
+        self.assertEqual(self.model.write_log, original)
+
+    def test_program_15_lost_write_reply_keeps_unknown_outcome_even_when_logger_fails(self):
+        original = ModbusClient.write_holding
+
+        def lose_ack(client, address, words):
+            original(client, address, words)
+            if address == 4 and words[0] & 1:
+                raise ModbusError("lost response")
+
+        body = {"confirmed": True, "program_id": 15, "connection_id": self.server.connection.id}
+        with patch.object(ModbusClient, "write_holding", lose_ack), patch(
+            "mddriver.startup_diagnostics.LOG.info", side_effect=OSError("sink offline")
+        ):
+            code, result = self.api("POST", "/api/programs/start", body)
+        self.assertEqual((code, result["outcome"]), (502, "unknown"))
+        self.assertTrue(self.model.running)
+        failure = self.api("GET", "/api/config")[1]["startup_failure"]
+        self.assertIs(failure["start_acknowledged"], False)
+        self.assertEqual(sum(1 for addr, values in self.model.writes if addr == 4 and values[0] & 1), 1)
+
+    def test_repeated_program_15_can_start_with_identical_control_writes_after_binding_stop(self):
+        arm = self.server.connection.controller
+        sequences = []
+        for inputs in (Inputs(), Inputs(pause=5, stop=1)):
+            arm.config = replace(arm.config, inputs=inputs)
+            self.model.plan_id = 15
+            self.model.program_request = self.model.motor_on = True
+            start = len(self.model.write_log)
+            body = {"confirmed": True, "program_id": 15, "force_calibration": True, "connection_id": self.server.connection.id}
+            with self.assertLogs("mddriver.robot.startup") as logs:
+                code, result = self.api("POST", "/api/programs/start", body)
+            self.assertEqual((code, result["outcome"]), (200, "started"))
+            self.assertIsNone(self.api("GET", "/api/config")[1]["startup_failure"])
+            event = json.loads(logs.records[0].getMessage().removeprefix("ROBOT_START "))
+            self.assertTrue(event["last"]["running"])
+            self.assertEqual(event["before_id"], 15)
+            writes = event["control_writes"]
+            self.assertEqual([w["high"] for w in writes[-5:]], [[3], [], [2], [0, 2], [2]])
+            self.assertGreaterEqual(writes[-4]["ms"] - writes[-5]["ms"], 200)
+            self.assertGreaterEqual(writes[-3]["ms"] - writes[-4]["ms"], 80)
+            self.assertGreaterEqual(writes[-2]["ms"] - writes[-3]["ms"], 100)
+            sequences.append(self.model.write_log[start:])
+            self.end_plan()
+        self.assertEqual(sequences[0], sequences[1])
+
+    def test_program_15_rejects_overrides_and_invalid_parameters_before_motion(self):
+        path = "/api/tasks/program-15"
+        self.assertEqual(self.api("POST", path, {})[0], 400)
+        for invalid in (
+            {"confirmed": False},
+            {"confirmed": 1},
+            {"kind": "home"},
+            {"program_id": 2},
+            {"int2": 1},
+            {"int3": 1},
+            {"target_ids": ["LM4"]},
+            {"force_calibration": 1},
+            {"request_id": ""},
+        ):
+            body = {"confirmed": True, **invalid}
+            with self.subTest(body=body):
+                self.assertEqual(self.api("POST", path, body)[0], 400)
+        revision = self.api("GET", "/api/config")[1]["connection_id"]
+        for params in ({"int2": 1}, {"int3": 1}, {"program_id": 16}):
+            body = {"program_id": 15, "confirmed": True, **params}
+            self.assertEqual(self.api("POST", "/api/tasks", {**body, "kind": "program"})[0], 400)
+            self.assertEqual(self.api("POST", "/api/programs/start", {**body, "connection_id": revision})[0], 400)
+        self.assertEqual(self.api("GET", "/api/tasks")[1]["pending"], [])
+        self.assertEqual(self.model.write_log, [])
+        self.assertEqual(self.vehicle.model.commands, [])
+
+    def test_direct_program_15_requires_current_connection(self):
+        revision = self.api("GET", "/api/config")[1]["connection_id"]
+        body = {"confirmed": True, "program_id": 15, "connection_id": revision}
+        path = "/api/programs/start"
+        self.assertEqual(self.api("POST", path, {**body, "connection_id": revision + 1})[0], 409)
+        self.model.remote = False
+        self.assertEqual(self.api("POST", path, body)[0], 409)
+        self.model.remote = True
+        self.assertEqual(self.model.write_log, [])
+        code, data = self.api("POST", path, body)
+        self.assertEqual(code, 200, data)
+        self.assertEqual((data["program_id"], data["outcome"]), (15, "started"))
+        self.wait_plan(15)
+        self.assertEqual(self.vehicle.model.commands, [])
+        self.end_plan()
+
     def test_webhook_and_sse_share_one_vision_run(self):
         from mddriver.webhooks import Webhooks
         from tests.test_webhooks import endpoint
@@ -397,7 +591,7 @@ class FastApiServerTests(unittest.TestCase):
         hooks = Webhooks(config)
         self.server.webhooks = self.server.vision.webhooks = hooks
         spec = self.api("GET", "/openapi.json")[1]["paths"]
-        for path in ("/api/tasks", "/api/v1/vision-tasks"):
+        for path in ("/api/tasks", "/api/tasks/program-15", "/api/v1/vision-tasks"):
             cb = next(iter(spec[path]["post"]["callbacks"].values()))
             self.assertIn("{$request.body#/callback_url}", cb)
         path = "/api/v1/vision-tasks"

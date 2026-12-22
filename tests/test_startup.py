@@ -26,6 +26,70 @@ class StartupTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("mddriver.modbus.sleep"))
 
+    def test_repeated_id_waits_for_slow_confirm_and_motion_enable_without_retrigger(self):
+        with FlexivSimulator(run_seconds=30, plans_without_route=(15,)) as simulator:
+            model = simulator.model
+            model.motor_on = model.program_request = True
+            model.plan_id = 15  # The previous cycle's echo is already present.
+            controller = make_controller(simulator)
+            rise, read = model._rise, model.read_holding
+            edges = {}
+
+            def delayed_edges(bit):
+                edges.setdefault(bit, []).append(time.monotonic())
+                if bit == 3 or (bit == 0 and time.monotonic() - edges[2][-1] < 0.080):
+                    return
+                rise(bit)
+
+            def sample(address, count):
+                if model.control_word & 8 and not model._plan_confirmed and time.monotonic() - edges[3][-1] >= 0.150:
+                    rise(3)
+                return read(address, count)
+
+            with patch.object(model, "_rise", delayed_edges), patch.object(model, "read_holding", sample):
+                result = controller.start(plan_id=15, routes=[WriteItem("bool", 76, True)])
+            self.assertEqual(result["outcome"], "started", result)
+            self.assertEqual([len(edges[bit]) for bit in (3, 2, 0)], [1, 1, 1])
+            self.assertEqual(model.writes.count((20, (15, 0))), 1)
+            self.assertEqual(model.control_word, (1 << 12) | (1 << 2))
+
+    def test_start_aborts_if_feedback_changes_during_setup_or_enable(self):
+        for stage, field, value in (
+            ("setup", "program_request", False),
+            ("confirm", "remote", False),
+            ("release", "plan_id", 12),
+            ("enable", "plan_id", 12),
+            ("enable", "emergency_healthy", False),
+            ("enable", "paused", True),
+            ("enable", "motor_on", False),
+            ("enable", "error", True),
+        ):
+            with self.subTest(stage=stage, field=field), FlexivSimulator(run_seconds=30) as simulator:
+                model = simulator.model
+                model.plan_id = 11
+                model.motor_on = model.program_request = True
+                write = model.write_holding
+
+                def change_feedback(address, words, *, model=model, write=write, stage=stage, field=field, value=value):
+                    prior = model.control_word
+                    response = write(address, words)
+                    if (
+                        (stage == "setup" and address == 26)
+                        or (stage == "confirm" and model.control_word == 8)
+                        or (stage == "release" and prior == 8 and model.control_word == 0)
+                        or (stage == "enable" and model.control_word == 4)
+                    ):
+                        setattr(model, field, value)
+                    return response
+
+                with patch.object(model, "write_holding", change_feedback):
+                    result = make_controller(simulator).start(7)
+                self.assertEqual(result["outcome"], "rejected", result)
+                self.assertFalse(any(words[0] & 1 for address, words in model.writes if address == 4))
+                self.assertEqual(model.control_word, 0)
+                if stage == "setup":
+                    self.assertNotIn((4, (8,)), model.writes)
+
     def test_status_reads_feedback_words_and_plan_id_registers(self):
         for outputs, address in (
             (Outputs(), 202),
@@ -81,11 +145,16 @@ class StartupTests(unittest.TestCase):
             times = [row["elapsed_ms"] for row in events]
             self.assertGreaterEqual(min(times), 0)
             self.assertEqual(times, sorted(times))
+            # A changed ID still needs a full confirmation pulse and a separate motion-enable edge.
+            self.assertGreaterEqual(times[7] - times[6], 50)
+            self.assertGreaterEqual(times[8] - times[7], 120)
+            self.assertGreaterEqual(times[9] - times[8], 80)
+            self.assertGreaterEqual(times[10] - times[9], 100)
             self.assertEqual(simulator.model.control_word, (1 << 255) | (1 << 2))
 
     def test_unconfirmed_word_ownership_rejects_direct_start(self):
         with FlexivSimulator() as simulator:
-            controller = RobotController(RobotConfig(host="127.0.0.1", port=simulator.port))
+            controller = RobotController(RobotConfig(host="127.0.0.1", port=simulator.port, exclusive_control_word=False))
             result = controller.start(3)
             self.assertEqual(result["outcome"], "rejected", result)
             self.assertEqual(simulator.model.write_log, [])
