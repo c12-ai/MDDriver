@@ -1,180 +1,26 @@
-/* Inherit MDDriver typography, layout, brand, controls and color tokens. */
-:root { --rule: var(--line); }
-.masthead a { color: inherit; text-decoration: none; }
-.masthead nav { display:flex; gap: 22px; align-self:stretch; }
-.masthead nav a { display: flex; align-items:center; font-size: .9rem; color: #d7e7ed; border-bottom: 3px solid transparent; }
-.masthead nav a:hover, .masthead nav a[aria-current] { color: white; border-bottom-color: #67cdb4; }
-.spacer { flex: 1; }
-#demo { font-size: .82rem; background: var(--teal-light); color: var(--teal-strong); border-radius: 20px; padding: 5px 12px; }
-main.shell { font-size: 14px; }
-form { display:flex; align-items:center; }
-.symbols {
-  display: none;
-}
-svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  flex: none;
-}
-#sync {
-  font-size: 13px;
-  color: #c1cede;
-  letter-spacing: 0;
-}
-#reload {
-  background: transparent;
-  border-color: #43566d;
-  padding: 7px;
-  color: #fff;
-}
-#reload:hover {
-  background: #344b62;
-}
-section {
-  background: #fff;
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: #925300;
-  background: #fff2d9;
-  font-size: 13px;
-  font-weight: 600;
-  border-radius: 20px;
-  padding: 4px 11px;
-}
-.badge:before {
-  content: "";
-  background: currentColor;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-.active {
-  color: #04795d;
-  background: #dcf6ed;
-}
-.inactive {
-  color: #566b81;
-  background: #eff2f6;
-}
-.failed,
+/* E350 subpage shared tokens & alerts (inherits unified /styles.css) */
+#sync { font-size: 12.5px; color: #c4d6df; }
 #error {
-  color: #b63034;
-  background: #fff1ef;
-}
-#error {
-  padding: 14px 18px;
-  margin-bottom: 12px;
-  border-radius: 9px;
-}
-button {
-  font: inherit;
-  font-weight: 500;
-  color: #243b54;
-  border-radius: 9px;
-  gap: 7px;
-  background: #fff;
-  border: 1px solid #cfdae7;
-  cursor: pointer;
-  padding: 10px 16px;
-  justify-content: center;
-  white-space: nowrap;
-}
-button:hover:enabled {
-  background: var(--teal-light);
-  border-color: var(--teal);
-}
-button:disabled {
-  color: #8493a6;
-  border-color: #e3e8ef;
-  background: #f5f7fa;
-  cursor: not-allowed;
-}
-h2 {
-  gap: 10px;
-  font-size: 17px;
-}
-time {
-  color: #82b3df;
-  white-space: nowrap;
-  margin-right: 18px;
-}
-footer {
-  font-size: 13px;
-  color: var(--muted);
-  padding: 18px 0 28px;
-  line-height: 1.7;
-}
-dialog {
-  max-width: min(92%, 410px);
-  border: 0;
-  border-radius: 15px;
-  color: inherit;
-  padding: 26px;
-}
-dialog::backdrop {
-  background: #091d3866;
-}
-dialog p {
-  line-height: 1.8;
-  margin: 16px 0 24px;
-  color: #465970;
-}
-form {
-  justify-content: flex-end;
-  gap: 10px;
-}
-#save {
-  background: var(--teal);
-  color: white;
-  border-color: var(--teal);
-}
-#save:hover {
-  background: var(--teal-strong);
-}
-#save:disabled {
-  opacity: 0.55;
+  padding: 12px 16px;
+  margin-block-end: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  background: var(--danger-light);
+  font-size: 13.5px;
 }
 #error.success {
-  background: #ddf6ef;
-  color: #00694c;
+  color: var(--teal-strong);
+  background: var(--teal-light);
+  border-color: var(--teal-border);
 }
-.dialogActions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: flex-end;
-  margin-top: 22px;
+.inactive {
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--line);
 }
-input,
-select {
-  font: inherit;
-  color: inherit;
-  min-width: 0;
-  background: #fff;
-  border: 1px solid #bccada;
-  border-radius: 8px;
-  padding: 9px 10px;
-}
-input:focus,
-select:focus {
-  outline: 2px solid #65b2a6;
-}
-@media (max-width: 800px) {
-  .masthead-content { flex-wrap: wrap; gap: 6px 12px; padding-top: 12px; }
-  .masthead nav { order: 5; flex: 1 0 100%; height: 42px; gap: 20px; }
-  #sync { display: none; }
-  .page-heading { gap: 10px; }
-  .page-heading h1 { font-size: 25px; }
-  .heading button { padding: 8px 12px; font-size: 13px; }
+footer {
+  font-size: 12.5px;
+  color: var(--muted);
+  padding-block: 16px 28px;
 }

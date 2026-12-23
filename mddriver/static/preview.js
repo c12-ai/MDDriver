@@ -1,257 +1,194 @@
-const BASE = '/preview';
-const KINDS = ['rgb', 'depth', 'ir'];
-const KIND_LABELS = { rgb: 'RGB', depth: 'Depth', ir: 'IR' };
-const byId = (id) => document.getElementById(id);
-const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const enc = encodeURIComponent;
-const backdrop = byId('backdrop');
-const camEnabled = {};
-const statusMap = {};
-let cameras = [];
-let previewEnabled = false;
-let maxState = null;
+'use strict';
+const BASE = '/preview', KINDS = ['rgb', 'depth', 'ir'], KIND_LABELS = { rgb: 'RGB', depth: 'Depth', ir: 'IR' };
+const byId = (id) => document.getElementById(id), enc = encodeURIComponent;
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const k of kids) if (k != null) node.append(k);
+  return node;
+};
 
-function globalDefaults() {
-  return { rgb: byId('g-rgb').checked, depth: byId('g-depth').checked, ir: byId('g-ir').checked };
-}
-function clearImg(img) {
-  if (!img) return;
-  clearTimeout(img.reconnect);
-  img.removeAttribute('src');
-}
-function streamSrc(cam, kind) { return `${BASE}/stream/${enc(cam.serial)}/${kind}?t=${Date.now()}`; }
+const zoomDialog = byId('zoom-dialog'), camEnabled = {}, statusMap = {};
+let cameras = [], previewEnabled = null, maxState = null, pollTimer = null;
+
+const globalDefaults = () => ({ rgb: byId('g-rgb').checked, depth: byId('g-depth').checked, ir: byId('g-ir').checked });
+const streamSrc = (cam, kind) => `${BASE}/stream/${enc(cam.serial)}/${kind}?t=${Date.now()}`;
+const clearImg = (img) => { if (img) { clearTimeout(img.reconnect); img.removeAttribute('src'); } };
 
 function restoreMax() {
   if (!maxState) return;
-  maxState.box.classList.remove('maximized');
-  maxState.button.textContent = '⤢ 最大化';
-  backdrop.classList.remove('show');
-  document.body.classList.remove('noscroll');
+  const { box, button, placeholder } = maxState;
   maxState = null;
+  button.textContent = '⤢ 最大化';
+  if (placeholder.isConnected) {
+    if (placeholder.parentNode.moveBefore && box.parentNode === zoomDialog) placeholder.parentNode.moveBefore(box, placeholder);
+    else placeholder.before(box);
+    placeholder.remove();
+  }
+  if (zoomDialog.open) zoomDialog.close();
 }
-function toggleMax(box, button) {
-  if (maxState && maxState.box === box) { restoreMax(); return; }
-  restoreMax();
-  box.classList.add('maximized');
-  button.textContent = '✕ 还原';
-  backdrop.classList.add('show');
-  document.body.classList.add('noscroll');
-  maxState = { box, button };
-}
-backdrop.addEventListener('click', restoreMax);
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') restoreMax(); });
 
-function nearestFps(rates, wanted) {
-  if (rates.includes(wanted)) return wanted;
-  return rates.reduce((a, b) => (Math.abs(b - 15) < Math.abs(a - 15) ? b : a), rates[0]);
+function toggleMax(box, button) {
+  if (maxState?.box === box) return restoreMax();
+  restoreMax();
+  const placeholder = document.createComment('stream-slot');
+  box.before(placeholder);
+  if (zoomDialog.moveBefore) zoomDialog.moveBefore(box, null);
+  else zoomDialog.append(box);
+  button.textContent = '✕ 还原';
+  maxState = { box, button, placeholder };
+  zoomDialog.showModal();
 }
+zoomDialog.addEventListener('close', restoreMax);
+
+const nearestFps = (rates, w) => (rates.includes(w) ? w : rates.reduce((a, b) => (Math.abs(b - 15) < Math.abs(a - 15) ? b : a), rates[0]));
 
 function buildStreamBox(cam, kind) {
-  const stream = cam.streams[kind];
-  const box = document.createElement('div');
-  box.className = 'stream-box';
-  box.dataset.kind = kind;
-  box.innerHTML = `
-    <div class="stream-meta">
-      <div class="meta-left">
-        <span class="kind-tag">${KIND_LABELS[kind]}</span>
-        <select class="mini res-sel" title="分辨率"></select>
-        <select class="mini fps-sel" title="帧率"></select>
-      </div>
-      <div class="meta-right">
-        <span class="stream-fps" data-key="${esc(cam.serial)}/${kind}">连接中…</span>
-        <button class="mini-btn max-btn" type="button">⤢ 最大化</button>
-      </div>
-    </div>`;
-  const resSel = box.querySelector('.res-sel');
-  const fpsSel = box.querySelector('.fps-sel');
-  const fpsLabel = box.querySelector('.stream-fps');
-  const maxBtn = box.querySelector('.max-btn');
-  const modes = stream.supported_modes || [];
-  for (const mode of modes) resSel.append(new Option(`${mode.width}×${mode.height}`, `${mode.width}x${mode.height}`));
-  function fillFps(preferred) {
+  const stream = cam.streams[kind], modes = stream.supported_modes || [];
+  const resSel = el('select', { className: 'mini res-sel', title: '分辨率' }, ...modes.map((m) => new Option(`${m.width}×${m.height}`, `${m.width}x${m.height}`)));
+  const fpsSel = el('select', { className: 'mini fps-sel', title: '帧率' });
+  const fpsLabel = el('span', { className: 'stream-fps', textContent: '连接中…' });
+  fpsLabel.dataset.key = `${cam.serial}/${kind}`;
+  const maxBtn = el('button', { className: 'mini-btn max-btn', type: 'button', textContent: '⤢ 最大化' });
+
+  const fillFps = (pref) => {
     const mode = modes.find((m) => `${m.width}x${m.height}` === resSel.value) || modes[0];
-    fpsSel.replaceChildren();
-    if (!mode) return;
-    for (const rate of mode.fps) fpsSel.append(new Option(`${rate} fps`, String(rate)));
-    fpsSel.value = String(nearestFps(mode.fps, preferred));
-  }
+    fpsSel.replaceChildren(...(mode ? mode.fps.map((r) => new Option(`${r} fps`, String(r))) : []));
+    if (mode) fpsSel.value = String(nearestFps(mode.fps, pref));
+  };
   resSel.value = `${stream.width}x${stream.height}`;
   fillFps(stream.target_fps);
 
-  const img = document.createElement('img');
+  const img = el('img', { alt: `${cam.name} ${kind}`, title: '双击最大化 / 还原', src: streamSrc(cam, kind) });
   img.addEventListener('error', () => {
     clearTimeout(img.reconnect);
     if (!img.hasAttribute('src')) return;
     img.reconnect = setTimeout(() => {
-      if (img.isConnected && previewEnabled && img.hasAttribute('src')) img.src = streamSrc(cam, kind);
+      if (img.isConnected && previewEnabled && !document.hidden && img.hasAttribute('src')) img.src = streamSrc(cam, kind);
     }, 2000);
   });
-  img.alt = `${cam.name} ${kind}`;
-  img.title = '双击最大化 / 还原';
-  img.src = streamSrc(cam, kind);
+
+  const box = el('div', { className: 'stream-box' },
+    el('div', { className: 'stream-meta' },
+      el('div', { className: 'meta-left' }, el('span', { className: 'kind-tag', textContent: KIND_LABELS[kind] }), resSel, fpsSel),
+      el('div', { className: 'meta-right' }, fpsLabel, maxBtn)),
+    img,
+    el('div', { className: 'api-line' }, '模型 API：',
+      el('a', { href: `/api/v1/cameras/${enc(cam.name)}/photo?kind=${kind}`, target: '_blank', rel: 'noopener', textContent: `/api/v1/cameras/${cam.name}/photo` }), ' · ',
+      el('a', { href: `/api/v1/cameras/${enc(cam.name)}/stream?kind=${kind}`, target: '_blank', rel: 'noopener', textContent: '/stream' })));
+  box.dataset.kind = kind;
   img.addEventListener('dblclick', () => toggleMax(box, maxBtn));
-  box.append(img);
+  maxBtn.addEventListener('click', () => toggleMax(box, maxBtn));
 
-  const api = document.createElement('div');
-  api.className = 'api-line';
-  api.innerHTML = `模型 API：<a href="/api/v1/cameras/${enc(cam.name)}/photo?kind=${kind}" target="_blank">/api/v1/cameras/${esc(cam.name)}/photo</a> · ` +
-    `<a href="/api/v1/cameras/${enc(cam.name)}/stream?kind=${kind}" target="_blank">/stream</a>`;
-  box.append(api);
-
-  async function applyMode() {
-    const [width, height] = resSel.value.split('x').map(Number);
-    const fps = Number(fpsSel.value);
+  const applyMode = async () => {
+    const [width, height] = resSel.value.split('x').map(Number), fps = Number(fpsSel.value);
     clearImg(img);
     fpsLabel.textContent = '切换中…';
     try {
-      const response = await fetch(`${BASE}/api/cameras/${enc(cam.serial)}/streams/${kind}/mode`, {
+      const res = await fetch(`${BASE}/api/cameras/${enc(cam.serial)}/streams/${kind}/mode`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, width, height, fps }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || response.statusText);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
       Object.assign(stream, data.stream);
-    } catch (error) {
-      alert(`切换分辨率失败：${error.message}`);
+    } catch (err) {
+      alert(`切换分辨率失败：${err.message}`);
       resSel.value = `${stream.width}x${stream.height}`;
       fillFps(stream.target_fps);
     }
     fpsLabel.textContent = '连接中…';
     img.src = streamSrc(cam, kind);
-  }
+  };
   resSel.addEventListener('change', () => { fillFps(Number(fpsSel.value)); applyMode(); });
   fpsSel.addEventListener('change', applyMode);
-  maxBtn.addEventListener('click', () => toggleMax(box, maxBtn));
   return box;
 }
 
 function syncStreams(card, cam) {
-  const container = card.querySelector('.streams-grid');
-  const enabled = camEnabled[cam.serial];
-  const active = KINDS.filter((kind) => cam.streams[kind] && enabled[kind]);
+  const container = card.querySelector('.streams-grid'), enabled = camEnabled[cam.serial];
+  const active = KINDS.filter((k) => cam.streams[k] && enabled[k]);
   for (const box of [...container.querySelectorAll('.stream-box')]) {
     if (active.includes(box.dataset.kind)) continue;
-    if (maxState && maxState.box === box) restoreMax();
+    if (maxState?.box === box) restoreMax();
     clearImg(box.querySelector('img'));
     box.remove();
   }
   container.querySelector('.empty')?.remove();
-  if (!active.length) {
-    const note = document.createElement('div');
-    note.className = 'empty';
-    note.textContent = '已暂停该相机的全部画面，点击上方 RGB / Depth / IR 开启。';
-    container.append(note);
-    return;
-  }
-  for (const kind of active) {
-    if (!container.querySelector(`.stream-box[data-kind="${kind}"]`)) container.append(buildStreamBox(cam, kind));
-  }
-}
-
-function clearAllStreams() {
-  restoreMax();
-  byId('grid').querySelectorAll('img').forEach(clearImg);
+  if (!active.length) return container.append(el('div', { className: 'empty', textContent: '已暂停该相机的全部画面，点击上方 RGB / Depth / IR 开启。' }));
+  for (const kind of active) if (!container.querySelector(`.stream-box[data-kind="${kind}"]`)) container.append(buildStreamBox(cam, kind));
 }
 
 function renderGrid() {
-  clearAllStreams();
-  const grid = byId('grid');
+  restoreMax();
+  const grid = byId('grid'), on = Boolean(previewEnabled);
+  grid.querySelectorAll('img').forEach(clearImg);
   grid.replaceChildren();
-  byId('banner').hidden = previewEnabled;
-  if (!previewEnabled) return;
-  if (!cameras.length) {
-    grid.innerHTML = '<div class="empty">没有已配置的相机，请检查 USB 连接后点击「重新扫描」。</div>';
-    return;
-  }
+  byId('banner').hidden = on;
+  byId('stream-filters').hidden = !on;
+  byId('rescan-btn').hidden = !on;
+  if (!on) return;
+  if (!cameras.length) return grid.append(el('div', { className: 'empty', textContent: '没有已配置的相机，请检查 USB 连接后点击右上角「重新扫描」。' }));
+
   const defaults = globalDefaults();
   for (const cam of cameras) {
     camEnabled[cam.serial] ||= { ...defaults };
     const enabled = camEnabled[cam.serial];
-    const card = document.createElement('section');
-    card.className = `card${cam.online ? '' : ' offline'}`;
-    let badge;
-    if (!cam.online) badge = `<span class="badge badge-off">离线（最近 USB：${esc(cam.usb_path || '-')}）</span>`;
-    else if (cam.speed_mbps >= 5000) badge = `<span class="badge badge-usb3">USB 3.x · ${cam.speed_mbps}M（${esc(cam.usb_path)}）</span>`;
-    else badge = `<span class="badge badge-usb2">USB 2.0 · ${cam.speed_mbps}M（${esc(cam.usb_path)}）· 建议换线/口</span>`;
-    const head = document.createElement('div');
-    head.className = 'card-head';
-    head.innerHTML = `
-      <div>
-        <div class="cam-name"><span>${esc(cam.name)}</span><button class="mini-btn rename-btn" type="button" title="重命名">✎</button></div>
-        <div class="cam-sub">SN: ${esc(cam.serial)} · ${esc(cam.product || '')}</div>
-      </div>${badge}`;
-    head.querySelector('.rename-btn').addEventListener('click', async () => {
+    const badge = el('span', {
+      className: 'badge',
+      textContent: !cam.online ? `离线（最近 USB：${cam.usb_path || '-'}）` : `${cam.speed_mbps >= 5000 ? 'USB 3.x' : 'USB 2.0 建议换口'} · ${cam.speed_mbps}M（${cam.usb_path}）`,
+    });
+    badge.dataset.state = !cam.online ? 'error' : cam.speed_mbps >= 5000 ? 'online' : 'warning';
+    const renameBtn = el('button', { className: 'mini-btn rename-btn', type: 'button', title: '重命名相机', textContent: '✎' });
+    renameBtn.addEventListener('click', async () => {
       const name = prompt('输入新的相机名称（字母、数字、_.-，最长 32 位）', cam.name);
       if (!name || name === cam.name) return;
-      const response = await fetch(`${BASE}/api/cameras/${enc(cam.serial)}/alias`, {
+      const res = await fetch(`${BASE}/api/cameras/${enc(cam.serial)}/alias`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
       });
-      const data = await response.json();
-      if (!response.ok) { alert(`重命名失败：${data.error}`); return; }
+      const data = await res.json();
+      if (!res.ok) return alert(`重命名失败：${data.error}`);
       loadCameras(false);
     });
-    card.append(head);
+    const card = el('section', { className: `card camera-card${cam.online ? '' : ' offline'}` },
+      el('div', { className: 'card-head' },
+        el('div', {}, el('div', { className: 'cam-name' }, el('span', { textContent: cam.name }), renameBtn), el('div', { className: 'cam-sub', textContent: `SN: ${cam.serial} · ${cam.product || ''}` })),
+        badge));
     if (!cam.online) {
-      const note = document.createElement('div');
-      note.className = 'empty';
-      note.textContent = '该相机当前未连接（按 SN 记录，重新接入后会自动恢复对应名称）。';
-      card.append(note);
+      card.append(el('div', { className: 'empty', textContent: '该相机当前未连接（按 SN 记录，重新接入后自动恢复对应名称）。' }));
       grid.append(card);
       continue;
     }
-    const bar = document.createElement('div');
-    bar.className = 'stream-bar';
+    const bar = el('div', { className: 'stream-bar' });
     for (const kind of KINDS) {
-      const available = Boolean(cam.streams[kind]);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `chip${available && enabled[kind] ? ' active' : ''}`;
-      chip.disabled = !available;
-      chip.textContent = available ? KIND_LABELS[kind] : `${KIND_LABELS[kind]}（无）`;
-      chip.addEventListener('click', () => {
-        enabled[kind] = !enabled[kind];
-        chip.classList.toggle('active', enabled[kind]);
-        syncStreams(card, cam);
-      });
+      const ok = Boolean(cam.streams[kind]);
+      const chip = el('button', { type: 'button', className: `chip${ok && enabled[kind] ? ' active' : ''}`, disabled: !ok, textContent: ok ? KIND_LABELS[kind] : `${KIND_LABELS[kind]}（无）` });
+      chip.addEventListener('click', () => { enabled[kind] = !enabled[kind]; chip.classList.toggle('active', enabled[kind]); syncStreams(card, cam); });
       bar.append(chip);
     }
-    card.append(bar);
-    const streams = document.createElement('div');
-    streams.className = 'streams-grid';
-    card.append(streams);
+    card.append(bar, el('div', { className: 'streams-grid' }));
     grid.append(card);
     syncStreams(card, cam);
   }
 }
 
 function updateStatusText() {
-  let running = 0;
-  let online = 0;
+  let running = 0, online = 0;
   for (const cam of cameras) {
     if (cam.online) online += 1;
     for (const kind of KINDS) {
-      const stream = statusMap[`${cam.serial}/${kind}`];
-      if (!stream) continue;
-      if (stream.running) running += 1;
-      const label = document.querySelector(`.stream-fps[data-key="${cam.serial}/${kind}"]`);
-      if (label && label.textContent !== '切换中…') {
-        label.textContent = stream.error ? `错误：${stream.error}`
-          : stream.running ? `${stream.width}×${stream.height} · ${stream.fps.toFixed(1)} fps` : '空闲';
-      }
+      const s = statusMap[`${cam.serial}/${kind}`];
+      if (!s) continue;
+      if (s.running) running += 1;
+      const label = document.querySelector(`.stream-fps[data-key="${CSS.escape(`${cam.serial}/${kind}`)}"]`);
+      if (label && label.textContent !== '切换中…') label.textContent = s.error ? `错误：${s.error}` : s.running ? `${s.width}×${s.height} · ${s.fps.toFixed(1)} fps` : '空闲';
     }
   }
-  byId('summary').textContent = previewEnabled
-    ? `已配置 ${cameras.length} 台 · 在线 ${online} 台 · 活跃流 ${running} 路`
-    : '预览已关闭';
+  byId('summary').textContent = previewEnabled ? `已配置 ${cameras.length} 台 · 在线 ${online} 台 · 活跃视频流 ${running} 路` : '人工视频预览当前关闭';
 }
 
-function ingest(list) {
-  for (const cam of list) for (const kind of KINDS) if (cam.streams[kind]) statusMap[`${cam.serial}/${kind}`] = cam.streams[kind];
-}
+const ingest = (list) => { for (const c of list) for (const k of KINDS) if (c.streams[k]) statusMap[`${c.serial}/${k}`] = c.streams[k]; };
 
 async function loadCameras(rescan) {
-  const response = await fetch(`${BASE}/api/cameras${rescan ? '?rescan=1' : ''}`);
-  const data = await response.json();
+  const data = await (await fetch(`${BASE}/api/cameras${rescan ? '?rescan=1' : ''}`)).json();
   cameras = data.cameras || [];
   ingest(cameras);
   renderGrid();
@@ -259,33 +196,38 @@ async function loadCameras(rescan) {
 }
 
 async function poll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
   try {
     const state = await (await fetch('/api/preview/state')).json();
     if (state.enabled !== previewEnabled) {
-      previewEnabled = state.enabled;
-      if (previewEnabled) await loadCameras(false); else renderGrid();
+      previewEnabled = Boolean(state.enabled);
+      if (previewEnabled) await loadCameras(false);
+      else renderGrid();
     } else if (previewEnabled) {
-      const data = await (await fetch(`${BASE}/api/cameras`)).json();
-      ingest(data.cameras || []);
+      ingest((await (await fetch(`${BASE}/api/cameras`)).json()).cameras || []);
     }
     updateStatusText();
-  } catch {
-    // The next poll retries.
-  }
+  } catch { /* retry next tick */ }
+  if (!document.hidden) pollTimer = setTimeout(poll, 2000);
 }
 
 for (const kind of KINDS) {
-  byId(`g-${kind}`).addEventListener('change', (event) => {
-    for (const cam of cameras) {
-      camEnabled[cam.serial] ||= globalDefaults();
-      camEnabled[cam.serial][kind] = event.target.checked;
-    }
+  byId(`g-${kind}`).addEventListener('change', (e) => {
+    for (const cam of cameras) { camEnabled[cam.serial] ||= globalDefaults(); camEnabled[cam.serial][kind] = e.target.checked; }
     renderGrid();
     updateStatusText();
   });
 }
 byId('rescan-btn').addEventListener('click', () => { if (previewEnabled) loadCameras(true); });
+byId('enable-preview-btn').addEventListener('click', async () => {
+  const btn = byId('enable-preview-btn');
+  btn.disabled = true;
+  try {
+    await fetch('/api/preview/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
+    await poll();
+  } finally { btn.disabled = false; }
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(pollTimer); else poll(); });
 window.addEventListener('beforeunload', () => document.querySelectorAll('img').forEach(clearImg));
-
 poll();
-setInterval(poll, 2000);

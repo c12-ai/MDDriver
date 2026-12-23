@@ -1,9 +1,9 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>手动任务 · MDDriver</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>协同工作台 · MDDriver</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/tasks.css">
   <script src="/tasks.js" defer></script>
@@ -12,17 +12,27 @@
 <body>
   <header class="masthead">
     <div class="shell masthead-content">
-      <div class="identity"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</div>
-      <a class="api-link" href="#e350">E350 电批</a>
-      <a class="api-link" href="/api/health">API 健康检查</a>
+      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>MDDriver</span></a>
+      <nav class="site-nav" aria-label="服务导航">
+        <a href="/tasks" aria-current="page">协同工作台</a>
+        <a href="/e350/manual">手动调试</a>
+        <a href="/e350/history">拧紧历史</a>
+        <a href="/preview">相机画面</a>
+      </nav>
+      <div class="masthead-meta">
+        <a class="api-link" href="/api/health">API 健康检查</a>
+        <button id="refresh-feedback" type="button" class="button masthead-button">刷新状态</button>
+      </div>
     </div>
   </header>
   <main class="shell tasks-shell">
     <div class="page-heading">
-      <h1>手动任务</h1>
-      <button id="refresh-feedback" type="button" class="button refresh-button">刷新状态</button>
+      <div>
+        <h1>车臂电批协同工作台</h1>
+        <p>统一监控机械臂、AGV、E350 电批与相机状态，按联锁规则排队调度作业任务。</p>
+      </div>
     </div>
-    <p id="catalog-error" class="connection-message" role="alert" hidden></p>
+    <p id="catalog-error" class="connection-message" data-state="error" role="alert" hidden></p>
     <p id="server-task" class="connection-message" role="status" hidden></p>
 
     <section class="device-grid" aria-label="设备状态">
@@ -32,50 +42,54 @@
         <p id="robot-state" class="device-feedback">读取状态中</p>
         <p id="robot-note" class="device-note"></p>
         <form id="robot-endpoint-form" class="endpoint-form" aria-label="机械臂连接管理">
-          <details>
+          <details id="robot-endpoint-details">
             <summary>IP 和端口设置</summary>
             <div class="endpoint-fields">
-              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" placeholder="192.168.0.144" maxlength="15" autocomplete="off" required disabled></label>
-              <label>Modbus TCP端口<input name="port" type="number" min="1" max="65535" required disabled></label>
+              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" placeholder="192.168.0.144" maxlength="15" autocomplete="off" spellcheck="false" required disabled></label>
+              <label>Modbus TCP 端口<input name="port" type="number" min="1" max="65535" required disabled></label>
             </div>
           </details>
           <div class="queue-actions">
-            <button id="robot-connect" class="button refresh-button" type="submit" disabled>连接</button>
+            <button id="robot-connect" class="button start-button" type="submit" disabled>连接</button>
             <button id="robot-reconnect" class="button refresh-button" type="button" hidden>重新连接</button>
             <button id="robot-disconnect" class="button refresh-button" type="button" hidden>断开连接</button>
-            <button id="robot-save" class="button refresh-button" type="button" disabled>保存配置</button>
+            <button id="robot-save" class="button refresh-button" type="button" hidden disabled>保存配置</button>
           </div>
           <p id="robot-hint" class="device-note"></p>
           <p id="robot-result" class="endpoint-result" role="status"></p>
         </form>
-        <form id="robot-control-form" class="robot-controls" aria-label="机械臂控制" aria-describedby="robot-control-hint">
-          <div class="queue-actions">
+        <form id="robot-control-form" class="robot-controls" aria-label="机械臂控制" aria-describedby="robot-control-hint" hidden>
+          <div class="queue-actions" id="robot-action-buttons">
             <button id="robot-pause" class="button refresh-button" type="button" disabled>暂停程序</button>
-            <button id="robot-resume" class="button refresh-button" type="button" disabled>继续程序</button>
-            <button id="robot-stop" class="button refresh-button stop-button" type="button" disabled>停止程序</button>
-            <button id="robot-clear-errors" class="button refresh-button" type="button" disabled>清除错误</button>
+            <button id="robot-resume" class="button start-button" type="button" hidden disabled>继续程序</button>
+            <button id="robot-stop" class="button stop-button" type="button" hidden disabled>停止程序</button>
+            <button id="robot-clear-errors" class="button refresh-button" type="button" hidden disabled>清除错误</button>
           </div>
-          <div class="robot-speed-row">
-            <div class="field">
-              <label for="robot-speed">速度倍率（%）</label>
-              <input id="robot-speed" type="number" min="1" max="100" step="1" placeholder="1–100" required disabled>
+          <details id="robot-speed-details">
+            <summary>运行速度倍率调整</summary>
+            <div class="robot-speed-row">
+              <div class="field">
+                <label for="robot-speed">速度倍率（%）</label>
+                <input id="robot-speed" type="number" min="1" max="100" step="1" placeholder="1–100" required disabled>
+              </div>
+              <button id="robot-set-speed" class="button refresh-button" type="submit" disabled>设置速度</button>
             </div>
-            <button id="robot-set-speed" class="button refresh-button" type="submit" disabled>设置速度</button>
-          </div>
-          <p id="robot-control-hint" class="device-note" role="status">正在读取机械臂状态。</p>
+          </details>
+          <p id="robot-control-hint" class="device-note" role="status"></p>
           <p id="robot-control-result" class="connection-message" role="status" hidden></p>
         </form>
       </article>
+
       <article class="card device-card">
-        <div class="device-title"><h2>AGV</h2><span id="agv-session" class="session-state">读取中</span></div>
+        <div class="device-title"><h2>AGV 移动底盘</h2><span id="agv-session" class="session-state">读取中</span></div>
         <p id="agv-endpoint" class="endpoint">读取地址中</p>
         <p id="agv-state" class="device-feedback">读取状态中</p>
         <p id="agv-note" class="device-note"></p>
-        <form id="agv-endpoint-form" class="endpoint-form" aria-label="AGV连接管理">
-          <details>
+        <form id="agv-endpoint-form" class="endpoint-form" aria-label="AGV 连接管理">
+          <details id="agv-endpoint-details">
             <summary>IP 和端口设置</summary>
             <div class="endpoint-fields">
-              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" placeholder="192.168.0.145" maxlength="15" autocomplete="off" required disabled></label>
+              <label>IPv4 地址<input name="host" type="text" inputmode="decimal" placeholder="192.168.0.145" maxlength="15" autocomplete="off" spellcheck="false" required disabled></label>
               <label>状态端口<input name="status_port" type="number" min="1" max="65535" required disabled></label>
               <label>控制端口<input name="control_port" type="number" min="1" max="65535" required disabled></label>
               <label>导航端口<input name="navigation_port" type="number" min="1" max="65535" required disabled></label>
@@ -84,29 +98,38 @@
             </div>
           </details>
           <div class="queue-actions">
-            <button id="agv-connect" class="button refresh-button" type="submit" disabled>连接</button>
+            <button id="agv-connect" class="button start-button" type="submit" disabled>连接</button>
             <button id="agv-reconnect" class="button refresh-button" type="button" hidden>重新连接</button>
             <button id="agv-disconnect" class="button refresh-button" type="button" hidden>断开连接</button>
-            <button id="agv-save" class="button refresh-button" type="button" disabled>保存配置</button>
+            <button id="agv-save" class="button refresh-button" type="button" hidden disabled>保存配置</button>
           </div>
           <p id="agv-hint" class="device-note"></p>
           <p id="agv-result" class="endpoint-result" role="status"></p>
         </form>
       </article>
+
       <!-- E350_PANEL -->
+
       <article class="card device-card preview-card">
-        <div class="device-title"><h2>人工视频预览</h2><button id="preview-toggle" class="button refresh-button" type="button" disabled>开启预览</button></div>
-        <p id="preview-state" class="device-feedback">读取状态中</p>
-        <p id="preview-note" class="device-note">默认关闭，不占用带宽。关闭后模型使用的拍照和视频接口不受影响。</p>
-        <a id="preview-open" class="button refresh-button" href="/preview" target="_blank" rel="noopener" hidden>打开视频画面</a>
+        <div class="preview-card-main">
+          <div class="e350-mode-summary">
+            <h2>人工视频预览</h2>
+            <span id="preview-state" class="device-feedback">读取状态中</span>
+          </div>
+          <p id="preview-note" class="device-note">默认关闭，不占用带宽。关闭后不影响模型侧拍照与取流接口。</p>
+        </div>
+        <div class="preview-card-actions">
+          <a id="preview-open" class="button refresh-button" href="/preview" hidden>打开视频画面</a>
+          <button id="preview-toggle" class="button refresh-button" type="button" disabled>开启预览</button>
+        </div>
       </article>
     </section>
 
     <section class="task-grid" aria-label="下发操作">
       <form id="program-form" class="card task-card" aria-labelledby="program-heading">
-        <h2 id="program-heading">下发任务</h2>
+        <h2 id="program-heading">下发协同任务</h2>
         <div class="field">
-          <label for="program-id">任务</label>
+          <label for="program-id">作业任务</label>
           <select id="program-id" required disabled><option value="">选择任务</option></select>
         </div>
         <div id="plate-field" class="field" hidden>
@@ -121,9 +144,15 @@
           <label for="program-int3">检测类型</label>
           <select id="program-int3" disabled><option value="">选择检测类型</option></select>
         </div>
-        <p id="program-station" class="task-note">选择任务后显示所需工位。</p>
-        <label id="calibration-field" class="confirmation" hidden><input id="program-force-calibration" type="checkbox" disabled><span>强制启用力控标定（BitIn12，即使已在当前工位标定过）</span></label>
-        <label class="confirmation"><input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled><span id="program-confirm-text">我已确认现场允许执行此任务</span></label>
+        <p id="program-station" class="task-note">选择任务后自动显示所需工位与参数。</p>
+        <label id="calibration-field" class="confirmation" hidden>
+          <input id="program-force-calibration" type="checkbox" disabled>
+          <span>强制启用力控标定（BitIn12，即使已在当前工位标定过）</span>
+        </label>
+        <label id="program-confirm-wrap" class="confirmation" hidden>
+          <input id="program-confirm" type="checkbox" aria-describedby="program-blocker" required disabled>
+          <span id="program-confirm-text">我已确认现场允许执行此任务</span>
+        </label>
         <p id="program-blocker" class="blocked-reason" role="status">正在读取设备状态。</p>
         <button id="program-submit" class="button start-button" type="submit" disabled>任务加入队列</button>
       </form>
@@ -131,13 +160,15 @@
 
     <section id="task-queue" class="card task-result" aria-labelledby="queue-heading" hidden>
       <div class="device-title">
-        <h2 id="queue-heading">任务队列</h2>
+        <div class="e350-mode-summary">
+          <h2 id="queue-heading">任务队列</h2>
+          <span id="queue-state" class="badge" role="status"></span>
+        </div>
         <div class="queue-actions">
-          <button id="queue-recover" class="button refresh-button" type="button" disabled>清空任务并恢复</button>
+          <button id="queue-recover" class="button refresh-button" type="button" hidden disabled>清空任务并恢复</button>
           <button id="queue-toggle" class="button refresh-button" type="button">暂停调度</button>
         </div>
       </div>
-      <p id="queue-state" class="connection-message" role="status"></p>
       <aside id="control-lock" aria-labelledby="lock-title" hidden>
         <strong id="lock-title"></strong>
         <p id="lock-signals" hidden></p>
@@ -147,16 +178,16 @@
       <p id="queue-current" class="task-note" role="status" hidden></p>
       <ol id="queue-pending" class="queue-list" aria-label="等待中的任务"></ol>
       <details id="queue-history" hidden>
-        <summary>最近任务</summary>
+        <summary>最近已完成任务</summary>
         <ul id="queue-finished" class="queue-list"></ul>
       </details>
     </section>
 
-    <section class="card task-result" aria-labelledby="request-heading">
-      <h2 id="request-heading">请求结果</h2>
-      <p id="request-message" class="connection-message" role="status">等待下发。</p>
+    <section id="request-card" class="card task-result" aria-labelledby="request-heading" hidden>
+      <h2 id="request-heading">最近请求回执</h2>
+      <p id="request-message" class="connection-message" role="status"></p>
       <details id="request-details" hidden>
-        <summary>查看 API 请求和响应</summary>
+        <summary>查看 API 请求和响应报文</summary>
         <pre id="request-data"></pre>
       </details>
     </section>

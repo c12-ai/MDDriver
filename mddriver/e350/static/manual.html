@@ -1,8 +1,8 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>电批手动调试 · E350 · MDDriver</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/tasks.css">
@@ -11,25 +11,33 @@
 <body class="e350-manual-page">
   <header class="masthead">
     <div class="shell masthead-content">
-      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</a>
-      <a id="e350-return-workbench" class="api-link" href="/tasks#e350">返回工作台</a>
-      <a class="api-link" href="/e350/history">拧紧历史</a>
+      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>MDDriver</span></a>
+      <nav class="site-nav" aria-label="服务导航">
+        <a id="e350-return-workbench" href="/tasks#e350">返回工作台</a>
+        <a href="/e350/manual" aria-current="page">手动调试</a>
+        <a href="/e350/history">拧紧历史</a>
+        <a href="/preview">相机画面</a>
+      </nav>
+      <div class="masthead-meta">
+        <button id="refresh-feedback" type="button" class="button masthead-button">刷新状态</button>
+      </div>
     </div>
   </header>
   <main class="shell tasks-shell">
     <div class="page-heading">
-      <h1>电批手动调试</h1>
-      <button id="refresh-feedback" type="button" class="button refresh-button">刷新状态</button>
+      <div>
+        <h1>电批手动调试</h1>
+        <p>面向 E350 真机单步点动、控制方式切换与驱动器参数读写。调试期间自动暂停机器人拧紧握手。</p>
+      </div>
     </div>
     <section class="manual-notice" aria-label="真机操作提示">
       <div>
-        <strong>真机操作</strong>
-        <p>确认执行后，指令将直接发送到所选电批。请核对站号、控制方式和限值，确保现场急停可用。</p>
-        <p id="e350-queue-note" role="status"></p>
+        <strong>真机操作安全联锁</strong>
+        <p id="e350-queue-note" role="status">请核对站号、控制方式和扭矩限值，确保现场急停可用。</p>
       </div>
       <div class="queue-actions">
         <button id="e350-pause" type="button" class="button refresh-button" hidden>暂停调度</button>
-        <button id="e350-debug-mode" type="button" class="button refresh-button" hidden>进入手动调试</button>
+        <button id="e350-debug-mode" type="button" class="button start-button" hidden>进入手动调试</button>
         <a class="button refresh-button" href="/tasks#task-queue">查看任务队列</a>
       </div>
     </section>

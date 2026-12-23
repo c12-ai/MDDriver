@@ -1,28 +1,52 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>相机画面 · MDDriver</title>
+  <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/preview.css">
   <script src="/preview.js" defer></script>
 </head>
 <body>
-  <header>
-    <div>
-      <h1>相机画面</h1>
-      <div class="sub" id="summary">正在读取设备列表…</div>
-    </div>
-    <div class="toolbar">
-      <label class="toggle-pill"><input type="checkbox" id="g-rgb" checked> RGB 彩色</label>
-      <label class="toggle-pill"><input type="checkbox" id="g-depth"> Depth 深度</label>
-      <label class="toggle-pill"><input type="checkbox" id="g-ir"> IR 红外</label>
-      <button class="btn" id="rescan-btn" type="button">重新扫描</button>
-      <a class="btn" href="/tasks">返回手动任务</a>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>MDDriver</span></a>
+      <nav class="site-nav" aria-label="服务导航">
+        <a href="/tasks">协同工作台</a>
+        <a href="/e350/manual">手动调试</a>
+        <a href="/e350/history">拧紧历史</a>
+        <a href="/preview" aria-current="page">相机画面</a>
+      </nav>
+      <div class="masthead-meta">
+        <button class="button masthead-button" id="rescan-btn" type="button" hidden>重新扫描</button>
+      </div>
     </div>
   </header>
-  <p id="banner" class="banner" role="status" hidden>人工视频预览已关闭，不占用带宽。请在「手动任务」页的「人工视频预览」卡片中开启。</p>
-  <main id="grid"></main>
-  <div id="backdrop"></div>
+
+  <main class="shell preview-shell">
+    <div class="page-heading">
+      <div>
+        <h1>相机实时画面</h1>
+        <p id="summary">正在读取设备列表…</p>
+      </div>
+      <div class="preview-toolbar" id="stream-filters" hidden>
+        <label class="toggle-pill"><input type="checkbox" id="g-rgb" checked> RGB 彩色</label>
+        <label class="toggle-pill"><input type="checkbox" id="g-depth"> Depth 深度</label>
+        <label class="toggle-pill"><input type="checkbox" id="g-ir"> IR 红外</label>
+      </div>
+    </div>
+
+    <div id="banner" class="preview-banner" role="status" hidden>
+      <div class="device-title">
+        <span>人工视频预览当前已关闭（零带宽占用，不影响模型拍照接口）。</span>
+        <button class="button start-button" id="enable-preview-btn" type="button">立即开启预览</button>
+      </div>
+    </div>
+
+    <div id="grid" class="camera-grid"></div>
+  </main>
+
+  <dialog id="zoom-dialog" closedby="any" aria-label="相机画面最大化预览"></dialog>
 </body>
 </html>

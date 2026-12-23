@@ -1,145 +1,133 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>拧紧历史 · E350 · MDDriver</title>
-    <link rel="stylesheet" href="/styles.css" />
-    <link rel="stylesheet" href="/e350/style.css" />
-    <link rel="stylesheet" href="/e350/history.css" />
-    <script defer src="/e350/history.js"></script>
-  </head>
-  <body>
-    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-      <symbol id="refresh" viewBox="0 0 24 24">
-        <path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6" />
-      </symbol>
-      <symbol id="square" viewBox="0 0 24 24">
-        <rect x="5" y="5" width="14" height="14" rx="2" />
-      </symbol>
-      <symbol id="download" viewBox="0 0 24 24">
-        <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
-      </symbol>
-    </svg>
-    <header class="masthead">
-      <div class="shell masthead-content">
-        <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>MDDriver</a>
-        <nav aria-label="E350 电批">
-          <a href="/tasks#e350">电批控制</a>
-          <a href="/e350/manual">手动调试</a>
-          <a href="/e350/history" aria-current="page">拧紧历史</a>
-        </nav>
-        <span class="spacer"></span>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>拧紧历史 · E350 · MDDriver</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/e350/style.css">
+  <link rel="stylesheet" href="/e350/history.css">
+  <script defer src="/e350/history.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6" /></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" /></symbol>
+  </svg>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <a class="identity" href="/tasks"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>MDDriver</span></a>
+      <nav class="site-nav" aria-label="服务导航">
+        <a href="/tasks#e350">协同工作台</a>
+        <a href="/e350/manual">手动调试</a>
+        <a href="/e350/history" aria-current="page">拧紧历史</a>
+        <a href="/preview">相机画面</a>
+      </nav>
+      <div class="masthead-meta">
         <span id="sync"></span>
-        <button class="button" id="reload" aria-label="刷新记录" title="刷新记录">
-          <svg><use href="#refresh" /></svg>
+        <button class="button masthead-button" id="reload" type="button" aria-label="刷新记录" title="刷新记录">
+          <svg class="icon" aria-hidden="true"><use href="#refresh" /></svg><span>刷新</span>
         </button>
       </div>
-    </header>
-    <main class="shell">
-      <div class="page-heading heading">
-        <div>
-          <h1>拧紧历史</h1>
-          <div id="tracking">正在读取采集状态…</div>
-        </div>
-        <button class="button" id="export" disabled>
-          <svg><use href="#download" /></svg>导出 CSV
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-heading">
+      <div>
+        <h1>拧紧历史</h1>
+        <p id="tracking">正在读取采集状态…</p>
+      </div>
+      <div class="queue-actions">
+        <button class="button refresh-button" id="setup" type="button" hidden>采集设置</button>
+        <button class="button start-button" id="export" type="button" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#download" /></svg><span>导出 CSV</span>
         </button>
       </div>
-      <section class="filters">
-        <form id="filter">
-          <label
-            >开始时间<input id="startAt" type="datetime-local" step="60"
-          /></label>
-          <label
-            >结束时间<input id="endAt" type="datetime-local" step="60"
-          /></label>
-          <label
-            >从站号<select id="station">
-              <option value="0">全部从站</option>
-            </select></label
-          >
-          <button class="button" id="search" type="submit">查询</button
-          ><button class="button" id="clearFilters" type="button">重置</button>
-        </form>
-        <div class="shortcuts">
-          <button class="button" data-days="1">今天</button
-          ><button class="button" data-days="7">近 7 天</button
-          ><button class="button" data-days="30">近 30 天</button>
-          <span class="spacer"></span>
-          <button class="button" id="remove" hidden disabled>删除查询结果</button>
-          <button class="button" id="setup" hidden>采集设置</button>
-        </div>
-      </section>
-      <div id="error" role="alert" hidden></div>
-      <section class="results">
-        <div class="stats">
-          <div>拧紧记录<strong id="total">—</strong></div>
-          <div>正常<strong id="ok">—</strong></div>
-          <div>其他结果<strong id="other">—</strong></div>
-          <div>正常率<strong id="rate">—</strong></div>
-          <div>
-            平均扭矩 <small>(N·m)</small><strong id="average">—</strong>
-          </div>
-        </div>
-        <div id="gap" hidden></div>
-        <div class="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>拧紧时间 ↓</th>
-                <th>从站号</th>
-                <th>任务号</th>
-                <th>扭矩 (N·m)</th>
-                <th>角度 (°)</th>
-                <th>耗时 (ms)</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody id="records"></tbody>
-          </table>
-        </div>
-        <div id="empty" hidden>所选时间内没有拧紧记录</div>
-        <div class="pagination">
-          <small id="position"></small><span class="spacer"></span>
-          <button class="button" id="prev" disabled>上一页</button>
-          <b id="page">—</b>
-          <button class="button" id="next" disabled>下一页</button>
-        </div>
-      </section>
-      <footer>
-        时间为 MDDriver 检测到拧紧完成的时刻，按浏览器本地时间显示。导出包含本次查询的全部记录。
-      </footer>
-    </main>
-    <dialog id="deleteDialog">
-      <form id="deleteForm">
-        <h2>管理员删除拧紧记录</h2>
-        <p id="deleteScope"></p>
-        <p>操作无法撤销。建议先导出 CSV。采集进度和删除审计会保留。</p>
-        <label>管理员凭据<input type="password" autocomplete="off" id="adminKey" required /></label>
-        <label>输入待删除的条数以确认<input type="number" min="1" id="deleteCount" required /></label>
-        <p role="alert" id="deleteError"></p>
-        <div class="dialogActions">
-          <button class="button" type="button" id="keep">取消</button>
-          <button class="button" type="submit" id="destroy">永久删除</button>
-        </div>
+    </div>
+
+    <search class="filters" aria-label="历史记录筛选">
+      <form id="filter">
+        <label for="startAt">开始时间<input id="startAt" type="datetime-local" step="60"></label>
+        <label for="endAt">结束时间<input id="endAt" type="datetime-local" step="60"></label>
+        <label for="station">从站号<select id="station"><option value="0">全部从站</option></select></label>
+        <button class="button start-button" id="search" type="submit">查询</button>
+        <button class="button refresh-button" id="clearFilters" type="button">重置</button>
       </form>
-    </dialog>
-    <dialog id="setupDialog">
-      <h2>后台采集设置</h2>
-      <p>
-        请保留工作台设置的电批站号，多个站号以逗号分隔。关闭浏览器后仍会采集。移除站号会停止后续采集，保留历史记录。
-      </p>
-      <label
-        >采集站号（1–127）<input
-          id="stations"
-          autocomplete="off"
-          placeholder="1, 2"
-      /></label>
-      <p id="setupError" role="alert" hidden></p>
-      <div class="dialogActions">
-        <button class="button" id="cancel">取消</button><button class="button" id="save">保存</button>
+      <div class="shortcuts">
+        <button class="button" type="button" data-days="1">今天</button>
+        <button class="button" type="button" data-days="7">近 7 天</button>
+        <button class="button" type="button" data-days="30">近 30 天</button>
+        <span class="spacer"></span>
+        <button class="button danger-button" id="remove" type="button" hidden disabled>删除查询结果</button>
       </div>
-    </dialog>
-  </body>
+    </search>
+
+    <div id="error" role="alert" hidden></div>
+
+    <section class="results" aria-label="拧紧统计与明细">
+      <div class="stats">
+        <div>拧紧记录<strong id="total">—</strong></div>
+        <div>正常<strong id="ok">—</strong></div>
+        <div>其他结果<strong id="other">—</strong></div>
+        <div>正常率<strong id="rate">—</strong></div>
+        <div>平均扭矩 <small>(N·m)</small><strong id="average">—</strong></div>
+      </div>
+      <div id="gap" hidden></div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="拧紧历史记录表">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">拧紧时间 ↓</th>
+              <th scope="col">从站号</th>
+              <th scope="col">任务号</th>
+              <th scope="col">扭矩 (N·m)</th>
+              <th scope="col">角度 (°)</th>
+              <th scope="col">耗时 (ms)</th>
+              <th scope="col">结果</th>
+            </tr>
+          </thead>
+          <tbody id="records"></tbody>
+        </table>
+      </div>
+      <div id="empty" hidden>所选时间内没有拧紧记录</div>
+      <div class="pagination">
+        <small id="position"></small>
+        <span class="spacer"></span>
+        <button class="button refresh-button" id="prev" type="button" disabled>上一页</button>
+        <b id="page">—</b>
+        <button class="button refresh-button" id="next" type="button" disabled>下一页</button>
+      </div>
+    </section>
+
+    <footer>
+      时间为 MDDriver 检测到拧紧完成的时刻，按浏览器本地时间显示。导出 CSV 包含本次筛选的全部记录。
+    </footer>
+  </main>
+
+  <dialog id="deleteDialog" aria-labelledby="deleteTitle">
+    <form id="deleteForm">
+      <h2 id="deleteTitle">管理员删除拧紧记录</h2>
+      <p id="deleteScope"></p>
+      <p>操作无法撤销，建议先导出 CSV。采集进度和删除审计会保留。</p>
+      <label for="adminKey">管理员凭据<input type="password" autocomplete="current-password" id="adminKey" required></label>
+      <label for="deleteCount">输入待删除的条数以确认<input type="number" min="1" id="deleteCount" required></label>
+      <p role="alert" id="deleteError"></p>
+      <div class="dialog-actions">
+        <button class="button refresh-button" type="button" id="keep" autofocus>取消</button>
+        <button class="button button-danger-solid" type="submit" id="destroy">永久删除</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="setupDialog" aria-labelledby="setupTitle">
+    <h2 id="setupTitle">后台采集设置</h2>
+    <p>请保留工作台设置的电批站号，多个站号以逗号分隔。关闭浏览器后仍会继续采集。</p>
+    <label for="stations">采集站号（1–127）<input id="stations" autocomplete="off" spellcheck="false" placeholder="1, 2"></label>
+    <p id="setupError" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button class="button refresh-button" type="button" id="cancel" autofocus>取消</button>
+      <button class="button start-button" type="button" id="save">保存</button>
+    </div>
+  </dialog>
+</body>
 </html>
