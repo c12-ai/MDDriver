@@ -46,7 +46,7 @@ function updateRecipeSummary() {
   const draft = targets();
   const src = auto.enabled && auto.torque ? auto : (draft.torque > 0 && draft.angle > 0 && draft.speed > 0 ? draft : info.defaults);
   const pickupOn = auto.enabled && auto.torque ? Boolean(auto.pickup) : Boolean($('auto-pickup').checked);
-  const timeoutVal = Number($('auto-timeout').value) || auto.timeout_ms;
+  const timeoutVal = auto.enabled ? auto.timeout_ms : Number($('auto-timeout').value) || auto.timeout_ms;
   const items = [`目标 ${nm(src.torque)} N·m`, `角度 ${(src.angle / 10).toFixed(1)}°`, `转速 ${src.speed} rpm`, `认帽 ${pickupOn ? '启用' : '关闭'}`, `超时 ${timeoutVal} ms`];
   const key = items.join('|');
   if (box.dataset.key !== key) {
@@ -83,22 +83,24 @@ function compareTargets() {
 function syncVisibility() {
   const configured = Boolean(info?.configured), enabled = Boolean(info?.enabled), live = Boolean(info?.live);
   const auto = info?.handshake, debug = Boolean(auto?.manual_debug), autoArmed = Boolean(auto?.enabled);
+  const isIO = mode === 0, isComm = mode === 1;
   root.dataset.uiMode = !configured ? 'unconfigured' : !enabled ? 'offline' : !live ? 'readonly' : debug ? 'debug' : 'auto';
   $('telemetry').hidden = !configured;
   $('io').hidden = !enabled;
+  $('task-picker').hidden = !enabled || !isIO;
+  $('open').hidden = !enabled || (live && !debug && !isIO);
   $('live-workspace').hidden = !live;
   if (!live) { if (!enabled) $('panel').hidden = true; return; }
 
-  const isIO = mode === 0, isComm = mode === 1;
-  $('task-picker').hidden = $('switch').hidden = !isIO;
+  $('switch').hidden = !isIO;
   $('switch_io').hidden = !isComm || !debug;
-  $('inspect').hidden = $('open').hidden = !debug && !isIO;
+  $('inspect').hidden = !debug && !isIO;
 
   const hasAlert = Boolean(!$('error').hidden || state?.busy || state?.uncertain || ['running', 'fault', 'ack_timeout'].includes(auto?.phase));
   $('status-strip').hidden = !debug && !isIO && !hasAlert;
 
-  $('auto').hidden = (isManualPage && debug) || !(isComm || autoArmed || debug || ['fault', 'ack_timeout'].includes(auto?.phase));
-  $('auto-config').hidden = debug || !isComm || autoArmed;
+  $('auto').hidden = !(isComm || autoArmed || (debug && !isManualPage) || ['fault', 'ack_timeout'].includes(auto?.phase));
+  $('auto-config').hidden = !isComm || (autoArmed && !draftOpen);
   $('auto-io-details').hidden = debug;
   if (!debug && ['running', 'sync', 'fault', 'ack_timeout'].includes(auto?.phase)) $('auto-io-details').open = true;
   $('toggle-draft').hidden = debug || !isComm;
@@ -169,10 +171,10 @@ function controls() {
   const debug = Boolean(auto?.manual_debug);
   const transferring = ['running', 'done', 'ack_timeout'].includes(auto?.phase) || (auto?.phase === 'sync' && (auto.busy || auto.pickup_busy));
   $('auto-enable').hidden = Boolean(auto?.enabled || debug || (auto?.phase === 'waiting' && auto.torque && !auto.stopped));
-  $('auto-enable').disabled = blocked || !live || mode !== 1 || !info?.robot_connected;
+  $('auto-enable').disabled = debug || blocked || !live || mode !== 1 || !info?.robot_connected;
   $('auto-disable').hidden = debug || !info?.live;
   $('auto-disable').disabled = !info?.can_configure || occupied || transferring;
-  $('auto-return').hidden = !debug;
+  $('auto-return').hidden = !debug || isManualPage;
   $('auto-return').disabled = !live || occupied;
   if ($('debug-mode')) {
     set('return-workbench', debug ? '退出调试并返回工作台' : '返回工作台');
@@ -202,9 +204,10 @@ function controls() {
   $('switch_io').disabled = !idle || mode !== 1;
   for (const id of ['tighten', 'loosen', 'free', 'pickup']) $(id).disabled = !idle || mode !== 1;
   $('read').disabled = !info?.enabled || blocked || !group;
+  $('configure').hidden = !info?.live;
   $('configure').disabled = !idle || !edits || !snapshot;
   $('resetFault').disabled = !idle;
-  $('factory').hidden = group?.id !== 'system' || !info?.can_authorize;
+  $('factory').hidden = group?.id !== 'system' || !info?.live || !info?.can_authorize;
   $('factory').disabled = !idle || !info?.can_authorize;
   for (const f of $('values').querySelectorAll('[data-key]')) f.disabled = !live || blocked || !snapshot || f.dataset.locked === 'true';
   syncVisibility();
@@ -261,14 +264,14 @@ function renderSettings(next, keepDraft = false) {
   set('auto-lines', `拧紧握手 · BitOut32 REQ ${bit('req')}　BitIn32 BUSY ${bit('busy')}　BitIn33 DONE ${bit('done')}　BitIn34 OK ${bit('ok')}`);
   set('pickup-lines', `取钉认帽 · BitOut33 REQ ${bit('pickup_req')}　BitIn35 BUSY ${bit('pickup_busy')}　BitIn36 DONE ${bit('pickup_done')}　BitIn37 OK ${bit('pickup_ok')}`);
   if ((auto.phase === 'fault' || auto.stopped || auto.enabled) && $('auto-report').dataset.state !== 'error') set('auto-report', '');
-  if (auto.enabled) draftOpen = false;
 
-  set('auto-note', auto.manual_debug ? '机器人自动握手已暂停，当前可安全执行单步点动、模式切换与配方读写。退出调试后按已保存参数自动核对。'
+  set('auto-note', auto.manual_debug ? '机器人自动握手已暂停。退出调试后按已保存参数自动核对，任务调度仍需手动恢复。'
     : auto.stopped ? '已执行停止请求，请核对停机状态后重新启用握手。'
     : auto.phase !== 'off' ? auto.note
     : `${!info.configured ? '请先保存电批连接。' : !info.live ? '请先授权真机控制。' : !info.robot_connected ? '请先连接机械臂。' : '点击「核对并启用握手」建立机器人通信联动；如需修改配方可点击「调整默认参数」。'}`);
 
   if (changed && !keepDraft) {
+    draftOpen = false;
     const { pickup, entry, entry_enabled, torque, speed, angle, free_duration_ms } = info.defaults, lim = info.limits;
     $('target').value = nm(lim && lim.minimum === lim.maximum ? lim.minimum : torque);
     $('speed').value = speed;
@@ -515,10 +518,10 @@ for (const action of ['save', 'enable']) {
     };
     if (body.manual_entry && !validEntry(body, body.manual_entry)) return;
     const entry = body.manual_entry;
-    const summary = `保存默认值到配置文件\n${describe(body)}\n手动入牙 · ${entry ? `${entry.speed} rpm · ${entry.angle / 10}° · ${nm(entry.limit)} N·m` : '沿用驱动器'}\n认帽 · ${body.pickup.speed} rpm · ${nm(body.pickup.limit)} N·m · ${body.pickup.duration_ms} ms\n自由运行 · ${body.free_duration_ms} ms\n机器人认帽 · ${body.pickup_enabled ? '启用' : '关闭'}`;
+    const summary = `保存默认值到配置文件\n${describe(body)}\n手动入牙 · ${entry ? `${entry.speed} rpm · ${entry.angle / 10}° · ${nm(entry.limit)} N·m` : '沿用驱动器'}\n认帽 · ${body.pickup.speed} rpm · ${nm(body.pickup.limit)} N·m · ${body.pickup.duration_ms} ms\n自由运行 · ${body.free_duration_ms} ms\n机器人认帽 · ${body.pickup_enabled ? '启用' : '关闭'} · 超时 ${body.timeout_ms} ms`;
     if (action === 'enable') {
       body.confirmed = true;
-      confirmAction('handshake', body, `${$('endpoint').textContent}\n${summary} · 超时 ${body.timeout_ms} ms。请确认 BitOut32/33 与 BitIn32–37 映射，新请求将启动电批。`);
+      confirmAction('handshake', body, `${$('endpoint').textContent}\n${summary}。请确认 BitOut32/33 与 BitIn32–37 映射，新请求将启动电批。`);
     } else if (confirm(`${summary}\n拧紧目标与机器人共用。${info.handshake.manual_debug ? '退出调试后使用新参数。' : '保存后将自动核对握手。'}`)) send('handshake', body);
   };
 }

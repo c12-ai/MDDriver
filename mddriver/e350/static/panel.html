@@ -5,11 +5,15 @@
             <span id="e350-session" class="session-state" role="status">读取中</span>
             <span id="e350-endpoint" class="endpoint"></span>
           </div>
-          <nav class="queue-actions e350-card-nav" aria-label="电批工具">
+          <div class="queue-actions">
+            <label id="e350-task-picker" class="e350-task" hidden>I/O 任务号 <select id="e350-task" aria-label="电批任务号"></select></label>
+            <button class="button refresh-button" id="e350-open" type="button" hidden>驱动器参数</button>
             <button class="button refresh-button" id="e350-setup-control" type="button" hidden>设置真机控制</button>
-            <a id="e350-debug-link" class="button refresh-button" href="/e350/manual">手动调试</a>
-            <a id="e350-history" class="button refresh-button" href="/e350/history">拧紧历史</a>
-          </nav>
+            <nav class="queue-actions e350-card-nav" aria-label="电批工具">
+              <a id="e350-debug-link" class="button refresh-button" href="/e350/manual">手动调试</a>
+              <a id="e350-history" class="button refresh-button" href="/e350/history">拧紧历史</a>
+            </nav>
+          </div>
         </div>
 
         <div id="e350-telemetry" hidden>
@@ -30,7 +34,6 @@
           <div class="e350-mode-banner" id="e350-mode-banner">
             <div class="e350-mode-summary">
               <span class="badge" id="e350-mode">控制方式待核对</span>
-              <label id="e350-task-picker" class="e350-task" hidden>I/O 任务号 <select id="e350-task" aria-label="电批任务号"></select></label>
               <span class="device-note" id="e350-actual"></span>
             </div>
             <div class="queue-actions">
@@ -38,7 +41,7 @@
               <button type="button" class="button refresh-button" id="e350-switch" hidden disabled>切换为通信控制</button>
               <button type="button" class="button refresh-button" id="e350-switch_io" hidden disabled>切换为 I/O 控制</button>
               <button class="button refresh-button" id="e350-inspect" type="button" hidden disabled>读取驱动器</button>
-              <button class="button refresh-button" id="e350-open" type="button" hidden>驱动器参数</button>
+              <button type="button" class="button stop-button" id="e350-halt" disabled>停止电批</button>
             </div>
           </div>
 
@@ -48,7 +51,6 @@
               <p id="e350-progress" class="device-note" role="status"></p>
               <p id="e350-error" class="blocked-reason" role="alert" hidden></p>
             </div>
-            <button type="button" class="button stop-button" id="e350-halt" disabled>停止电批</button>
           </div>
 
           <section hidden id="e350-auto" class="robot-controls" aria-labelledby="e350-auto-heading">

@@ -14,6 +14,14 @@ const globalDefaults = () => ({ rgb: byId('g-rgb').checked, depth: byId('g-depth
 const streamSrc = (cam, kind) => `${BASE}/stream/${enc(cam.serial)}/${kind}?t=${Date.now()}`;
 const clearImg = (img) => { if (img) { clearTimeout(img.reconnect); img.removeAttribute('src'); } };
 
+async function loadNavigation() {
+  const res = await fetch('/api/config');
+  if (!res.ok || !(await res.json()).program_api) return;
+  document.querySelector('.identity').href = byId('workbench').href = '/tasks';
+  byId('workbench').textContent = '协同工作台';
+  for (const link of document.querySelectorAll('[data-managed]')) link.hidden = false;
+}
+
 function restoreMax() {
   if (!maxState) return;
   const { box, button, placeholder } = maxState;
@@ -59,12 +67,15 @@ function buildStreamBox(cam, kind) {
   fillFps(stream.target_fps);
 
   const img = el('img', { alt: `${cam.name} ${kind}`, title: '双击最大化 / 还原', src: streamSrc(cam, kind) });
+  function reconnect() {
+    if (!img.isConnected || !previewEnabled || !img.hasAttribute('src')) return;
+    if (document.hidden) document.addEventListener('visibilitychange', reconnect, { once: true });
+    else img.src = streamSrc(cam, kind);
+  }
   img.addEventListener('error', () => {
     clearTimeout(img.reconnect);
     if (!img.hasAttribute('src')) return;
-    img.reconnect = setTimeout(() => {
-      if (img.isConnected && previewEnabled && !document.hidden && img.hasAttribute('src')) img.src = streamSrc(cam, kind);
-    }, 2000);
+    img.reconnect = setTimeout(reconnect, 2000);
   });
 
   const box = el('div', { className: 'stream-box' },
@@ -230,4 +241,5 @@ byId('enable-preview-btn').addEventListener('click', async () => {
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(pollTimer); else poll(); });
 window.addEventListener('beforeunload', () => document.querySelectorAll('img').forEach(clearImg));
+loadNavigation().catch(() => { /* Keep the default home link if the service is unavailable. */ });
 poll();

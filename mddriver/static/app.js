@@ -207,7 +207,7 @@ function updateControls() {
   connectButton.disabled = !editingTcp;
   setText(connectButton, busy === 'connect' ? '正在连接…' : (connected ? '已连接' : '连接机器人'));
 
-  $('settings-card').hidden = !canConfigure || !connected;
+  $('settings-card').hidden = !canConfigure;
   if (settingsChanged) $('settings-disclosure').open = true;
   $('manual-write-card').hidden = !connected || config?.manual_write_allowed !== true;
   $('robot-start-controls').hidden = $('confirmation').hidden = startButton.hidden = !connected;
@@ -370,7 +370,7 @@ function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
   if (Number.isInteger(config.route_index) && routeItems[0]?.primary && routeItems[0].type === 'int') routeItems[0].index = config.route_index;
   renderRouteItems();
 
-  setText('mode-description', connected ? (config.start_allowed ? '填写路由参数并确认现场后，可向当前机器人发起安全启动握手。' : '当前仅提供状态只读监控。') : '建立 TCP 连接后自动展开路由参数、热更新设置与启动控件。');
+  setText('mode-description', connected ? (config.start_allowed ? '填写路由参数并确认现场后，可向当前机器人发起安全启动握手。' : '当前仅提供状态只读监控。') : '可先在运行参数中设置站号，建立 TCP 连接后填写路由参数。');
   setText('endpoint', config.endpoint || '—');
   setText('plan-id', connected ? config.plan_id : '—');
   setText('route-address', connected && Number.isInteger(config.route_address) ? `${config.route_address}–${config.route_address + 1}` : '—');
