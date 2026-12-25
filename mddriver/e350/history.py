@@ -42,6 +42,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS stations(unit INTEGER PRIMARY KEY);
             """)
             with db:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {r[1] for r in db.execute("PRAGMA table_info(records)")}
+                for name in ("source", "driver_task_id", "request_id", "attempt_id"):
+                    if name not in columns:
+                        default = " NOT NULL DEFAULT 'legacy'" if name == "source" else ""
+                        db.execute(f"ALTER TABLE records ADD COLUMN {name} TEXT{default}")
+                db.execute("CREATE UNIQUE INDEX IF NOT EXISTS by_attempt ON records(attempt_id)")
                 db.execute("INSERT INTO stations SELECT ? WHERE NOT EXISTS (SELECT 1 FROM stations)", (initial_unit,))
 
     def units(self):
@@ -61,7 +68,7 @@ class Store:
             row = db.execute("SELECT counter FROM progress WHERE device=? AND unit=?", (device, unit)).fetchone()
             return row[0] if row else None
 
-    def commit(self, device, unit, counter, stamp, payload=None):
+    def commit(self, device, unit, counter, stamp, payload=None, *, source="independent", owner=None, attempt_id=None):
         # Advance the cursor and save the result together, including after a restart.
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -71,11 +78,13 @@ class Store:
                 if payload is None:
                     raise ValueError("缺少任务数据")
                 db.execute(
-                    """INSERT INTO records(id,stamp,unit,device,counter,number,torque,angle,elapsed,code,gap)
+                    """INSERT INTO records(id,stamp,unit,device,counter,number,torque,angle,elapsed,code,gap,
+                                              source,driver_task_id,request_id,attempt_id)
                          VALUES (max(coalesce((SELECT max(id) FROM records),0),
                                      coalesce((SELECT max(until_id) FROM deletion_audit),0))+1,
-                                 ?,?,?,?,?,?,?,?,?,?)""",
-                    (stamp, unit, device, counter, *struct.unpack(">HHIHH", payload), delta - 1),
+                                 ?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (stamp, unit, device, counter, *struct.unpack(">HHIHH", payload), delta - 1,
+                     source, *(owner or (None, None)), attempt_id),
                 )
             db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,?)", (device, unit, counter))
 
@@ -123,6 +132,9 @@ class Store:
             until = num("until", last, 0, 2**63 - 1)
             where = " WHERE stamp>=? AND stamp<? AND id<=?"
             args = [start, end, until]
+            if "after_id" in opts:
+                where += " AND id>?"
+                args.append(num("after_id", 0, 0, 2**63 - 1))
             if unit:
                 where += " AND unit=?"
                 args.append(unit)
@@ -138,7 +150,7 @@ class Store:
                 ).fetchone()
             )
             rows = db.execute(sql + " LIMIT ? OFFSET ?", (*args, PAGE, (page - 1) * PAGE))
-            return dict(summary, rows=[self.format_row(r) for r in rows], page=page, size=PAGE, until=until)
+            return dict(summary, attribution_version=2, rows=[self.format_row(r) for r in rows], page=page, size=PAGE, until=until)
 
     @staticmethod
     def format_row(row):

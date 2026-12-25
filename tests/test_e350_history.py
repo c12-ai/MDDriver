@@ -2,6 +2,7 @@
 
 import csv
 import io
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -22,6 +23,24 @@ class HistoryTests(unittest.TestCase):
         self.monitor = Mock()
         self.monitor.lock = threading.RLock()
         self.rec = Recorder(self.db, self.monitor, lambda: ("/dev/ttyUSB0", ("127.0.0.1", 502), 8))
+
+    def test_upgrade_and_reopen(self):
+        path = Path(self.tmp.name) / "old.db"
+        db = sqlite3.connect(path)
+        with db:
+            db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY,stamp,unit,device,counter,number,torque,angle,elapsed,code,gap)")
+            db.execute("INSERT INTO records VALUES (1,200,1,'A',NULL,1,100,20,30,0,0)")
+        db.close()
+        store = Store(path)
+        store.commit("A", 1, 1, 100)
+        store.commit("A", 1, 2, 101, RESULT, source="robot", owner=("task", "req"), attempt_id="a")
+        store = Store(path)
+        self.assertEqual(store.query("")["rows"][0]["source"], "legacy")
+        row, = store.query("after_id=1")["rows"]
+        self.assertEqual((row["driver_task_id"], row["request_id"], row["attempt_id"]), ("task", "req", "a"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.commit("A", 1, 3, 102, RESULT, source="robot", owner=("task", "req"), attempt_id="a")
+        self.assertEqual(store.previous("A", 1), 2)
 
     def poll(self, *responses):
         self.monitor.read.side_effect = [x.to_bytes(4, "big") if isinstance(x, int) else x for x in responses]
