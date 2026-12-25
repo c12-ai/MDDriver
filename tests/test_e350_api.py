@@ -403,6 +403,10 @@ class E350ApiTests(unittest.TestCase):
         self.assertTrue(self.auto.state()["ok"])
         self.assertEqual(self.device.writes, [(drive.DI, 0x8011), (drive.DI, 0x8010)])
         self.assertEqual(self.store.query("")["total"], 1)
+        row = self.store.query("")["rows"][0]
+        self.assertEqual(row["source"], "robot")
+        self.assertIsNone(row["driver_task_id"])
+        self.assertEqual(len(row["attempt_id"]), 32)
         self.model.vision_bits = set()
         self.phase("ready")
         self.assertEqual(
@@ -1053,6 +1057,10 @@ class E350ApiTests(unittest.TestCase):
             [(drive.TORQUE, 650), (drive.SPEED, 250), (drive.DI, drive.FORWARD), (drive.DI, drive.OFF)],
         )
         self.assertEqual(self.store.query("")["total"], 1)
+        row = self.store.query("")["rows"][0]
+        self.assertEqual(row["source"], "manual")
+        self.assertIsNone(row["driver_task_id"])
+        self.assertEqual(len(row["attempt_id"]), 32)
         self.assertEqual(self.store.query("")["rows"][0]["torque"], 0.65)
         self.assertEqual(
             self.call(url, {"action": "tighten", "revision": result["revision"] - 1, "torque": 650, "speed": 250})[0],

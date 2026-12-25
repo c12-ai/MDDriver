@@ -33,6 +33,8 @@ PROGRAMS = {
     13: Program("放置水盘到 stage", "LM1", True, "water"),
     14: Program("从 stage 取水盘", "LM1", True, "water"),
     15: Program("当前工位直接执行"),
+    16: Program("安装两根导轨"),
+    17: Program("背板锁附"),
 }
 
 # Programs whose robot plan waits for a camera handshake; they run as `vision` tasks.
@@ -93,8 +95,8 @@ def validate_int3(program: Program, int3: object) -> int | None:
 def validate_program(program_id: object, int2: object) -> tuple[Program, int | None]:
     if type(program_id) is not int or program_id not in PROGRAMS:
         raise ValueError(f"program_id 必须是 1–{max(PROGRAMS)} 的整数")
-    if program_id == 15 and int2 is not None:
-        raise ValueError("程序 15 不接受 int2")
+    if program_id in (15, 16, 17) and int2 is not None:
+        raise ValueError(f"程序 {program_id} 不接受 int2")
     program = PROGRAMS[program_id]
     if int2 is None:
         int2 = program.int2_default

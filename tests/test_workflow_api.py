@@ -117,9 +117,15 @@ class WorkflowApiTests(unittest.TestCase):
     def test_robot_pause_keeps_queued_task_active_and_stop_cancels_it(self):
         model = self.robot.model
         model.run_seconds = 60
+        at_start = []
+        owner = self.server.task_queue.tightening_owner
+        self.enterContext(patch("mddriver.execution.record_startup", lambda *args: at_start.append(owner(8))))
         first = self.enqueue("program", program_id=8, int2=1)
         waiting = self.enqueue("program", program_id=9, int2=1)
         self.wait_for_queue(lambda view: view["active"] and "等待完成反馈" in view["active"]["message"])
+        self.assertEqual(at_start, [(first, None)])
+        self.assertEqual(owner(8)[0], first)
+        self.assertIsNone(owner(9))
         code, result = self.robot_control("set_speed", speed=35)
         self.assertEqual(code, 200, result)
         self.assertEqual(result["outcome"], "acknowledged")
@@ -139,6 +145,7 @@ class WorkflowApiTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         self.assertFalse(result["status"]["paused"])
         view = self.wait_for_queue(lambda view: view["active"] is None)
+        self.assertIsNone(owner(8))
         self.assertTrue(view["paused"])
         self.assertEqual([task["id"] for task in view["pending"]], [waiting])
         self.assertEqual((view["history"][0]["id"], view["history"][0]["state"]), (first, "cancelled"))
@@ -682,9 +689,10 @@ class WorkflowApiTests(unittest.TestCase):
         catalog = self.request("/api/programs")[1]
         programs = catalog["programs"]
         plates = self.request("/api/plates")[1]["plates"]
-        self.assertEqual([program["program_id"] for program in programs], list(range(1, 16)))
-        self.assertIsNone(programs[-1]["station"])
-        self.assertFalse(programs[-1]["requires_plate"])
+        self.assertEqual([program["program_id"] for program in programs], list(range(1, 18)))
+        for program in programs[-3:]:
+            self.assertIsNone(program["station"])
+            self.assertFalse(program["requires_plate"])
         self.assertEqual(programs[11]["int3_options"], [[1, "开关机拍照"], [2, "stage 放入检测拍照"]])
         self.assertEqual(programs[11]["int3_default"], 1)
         self.assertEqual(catalog["home"], {"kind": "home", "name": "回 Home", "station": "LM6"})

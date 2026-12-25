@@ -184,6 +184,12 @@ class QueueExecution(VisionExecution):
         self.server = server
         self._progress_callback = progress
         self._stop = stop
+        self.running_program = None
+        self._program_task = None
+
+    def _program_started(self, connection) -> None:
+        if self._program_task is not None:
+            self.running_program = (self._program_task, connection, self._robot_stop_count)
 
     def _task_progress(self, message: str) -> None:
         self._progress_callback(message)
@@ -212,6 +218,7 @@ class QueueExecution(VisionExecution):
             if task.kind == "vision":
                 return self._execute_vision(task)
             if task.kind == "program":
+                self._program_task = task
                 program_id = params["program_id"]
                 result = self._execute_program(
                     program_id,
@@ -232,6 +239,8 @@ class QueueExecution(VisionExecution):
             self._wait_for_arrival(trip, program_follows=False)
             return f"AGV 已确认到达 {trip.target} 并停稳"
         finally:
+            self.running_program = None
+            self._program_task = None
             lock.release()
 
 
@@ -248,6 +257,17 @@ class TaskQueue:
         self._runner = QueueExecution(server, self._progress, self._stop)
         self._worker = Thread(target=self._work, name="mddriver-queue", daemon=True)
         self._worker.start()
+
+    def tightening_owner(self, plan):
+        owner = self._runner.running_program
+        if not owner or self._stop.is_set():
+            return None
+        task, connection, stops = owner
+        robot = connection.controller
+        if (connection is self._server.connection and robot is not None
+                and robot.stop_count == stops and task.parameters["program_id"] == plan):
+            return task.id, task.request_id
+        return None
 
     @property
     def has_active(self) -> bool:
