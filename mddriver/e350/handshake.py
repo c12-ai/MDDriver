@@ -210,7 +210,7 @@ class Handshake:
             and not status.paused
         )
 
-    def cycle(self, plan, action):
+    def cycle(self, plan, action, owner):
         pickup = action == "pickup"
         deadline = time.monotonic() + self.timeout_ms / 1000
         vehicle = self.runtime.agv_connection
@@ -254,7 +254,7 @@ class Handshake:
             self.update(phase="sync", note=f"{exc}，未启动。请撤销请求，归零后重新待命")
             return
         targets = self.pickup if pickup else {**self.targets, "cap_steps": self.cap_steps}
-        state = self.service.controller.robot_action(action, targets, deadline, guard)
+        state = self.service.controller.robot_action(action, targets, deadline, guard, owner=owner)
         if state["uncertain"]:
             raise RuntimeError("停机未确认，保留 BUSY。请现场排查并执行停止核对")
         if interrupted and not withdrawn:
@@ -322,6 +322,8 @@ class Handshake:
                         if not self.permitted(status):
                             self.update(phase="sync", note="机械臂未在正常运行，忽略本次请求，请先清 REQ")
                             continue
+                        queue = self.runtime.task_queue
+                        owner = queue.tightening_owner(status.plan_id) if queue and high == "tighten" else None
                         self.update(phase="running", action=high, note="已受理，正在核对参数和设备")
                         self.feedback(high, busy=True)
                     elif phase in ("done", "ack_timeout"):
@@ -337,7 +339,7 @@ class Handshake:
                 elif phase == "ready" and high:
                     with events.operation():
                         events.emit("robot_request", action=high, plan=status.plan_id, timeout_ms=self.timeout_ms)
-                        self.cycle(status.plan_id, high)
+                        self.cycle(status.plan_id, high, owner)
         except drive.Cancelled:
             pass
         except Exception as exc:

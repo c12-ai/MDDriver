@@ -287,7 +287,7 @@ class Controller:
         with events.operation(trace):
             self.run(op, body)
 
-    def robot_action(self, op, targets, deadline, guard):
+    def robot_action(self, op, targets, deadline, guard, *, owner=None):
         """Run on the handshake thread. No HTTP action or heartbeat can select this path."""
         with self.lock:
             if self.closing or self.data["uncertain"] or not self.gate.acquire(blocking=False):
@@ -309,7 +309,7 @@ class Controller:
                 "note": "核对机器人请求和电批配方",
                 "result": None,
             }
-        self.run(op, {"current": True, **targets}, guard=guard)
+        self.run(op, {"current": True, **targets}, guard=guard, owner=owner)
         return self.state()
 
     def shutdown(self):
@@ -634,8 +634,9 @@ class Controller:
                 raise OSError("停止未确认")
             time.sleep(0.06)
 
-    def run(self, op, body, *, guard=None):
+    def run(self, op, body, *, guard=None, owner=None):
         link = None
+        attempt_id = secrets.token_hex(16) if op == "tighten" else None
         release = op == "stop"
         uncertain = self.data["uncertain"]
         status, note = "未启动", ""
@@ -791,8 +792,11 @@ class Controller:
                                         (before + 1) % 2**32,
                                         time.time_ns() // 1000000,
                                         payload,
+                                        source="robot" if guard else "manual",
+                                        owner=owner,
+                                        attempt_id=attempt_id,
                                     )
-                                    events.emit("recorded", counter=after, unit=link.unit)
+                                    events.emit("recorded", counter=after, unit=link.unit, attempt_id=attempt_id)
                                 self.update(result=result)
                                 status = "拧紧" + result["result"]
                 elif guard:

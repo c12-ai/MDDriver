@@ -22,6 +22,9 @@ class WorkflowExecution:
     def _check_execution_open(self) -> None:
         pass
 
+    def _program_started(self, connection: Connection) -> None:
+        pass
+
     def _task_progress(self, message: str) -> None:
         pass
 
@@ -138,6 +141,9 @@ class WorkflowExecution:
             result = controller.start(routes=routes, plan_id=program_id)
             elapsed_ms = round((monotonic() - started_at) * 1000)
             workflow.record_start(program_id, result["outcome"], self._workflow_connection())
+            # Publish before releasing operation so the first REQ sees the confirmed owner.
+            if result["outcome"] == "started":
+                self._program_started(connection)
         result.update(program_id=program_id, int2=int2, int3=int3, bool12=routes[-1].value)
         diagnostic = record_startup(controller.config, program_id, robot, result, elapsed_ms)
         if result["outcome"] == "unknown":
