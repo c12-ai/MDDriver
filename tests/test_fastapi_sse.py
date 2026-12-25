@@ -106,7 +106,7 @@ class FastApiServerTests(unittest.TestCase):
         self.enterContext(patch.object(agv_module, "_flexiv_amr", fake_amr_sdk))
         inputs = Inputs(pause=5, stop=1)
         self.robot = self.enterContext(
-            FlexivSimulator(route_index=2, run_seconds=60, inputs=inputs, plans_without_route=(1, 2, 12, 15))
+            FlexivSimulator(route_index=2, run_seconds=60, inputs=inputs, plans_without_route=(1, 2, 12, 15, 16, 17))
         )
         self.vehicle = self.enterContext(SeerSimulator())
         self.hub = FakeCameraHub()
@@ -204,9 +204,9 @@ class FastApiServerTests(unittest.TestCase):
                 self.assertTrue(schema["properties"], path)
         start = dict(posts)["/api/programs/start"]["requestBody"]["content"]["application/json"]
         task = dict(posts)["/api/tasks"]["requestBody"]["content"]["application/json"]
-        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 15)
+        self.assertEqual(start["schema"]["properties"]["program_id"]["maximum"], 17)
         choices = task["schema"]["properties"]["program_id"]["anyOf"]
-        self.assertEqual([item["maximum"] for item in choices if item["type"] == "integer"], [15])
+        self.assertEqual([item["maximum"] for item in choices if item["type"] == "integer"], [17])
         shortcut = dict(posts)["/api/tasks/program-15"]
         self.assertIn("202", shortcut["responses"])
         self.assertIn("program_15_update", shortcut["callbacks"])
@@ -405,6 +405,19 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual((final["verdict"], final["task"]["state"]), ("pass", "completed"))
         self.assertTrue(events.closed.wait(10))  # the stream ends with the task
 
+    def test_current_station_programs_queue_without_navigation_or_extra_registers(self):
+        for pid in (15, 16, 17):
+            body = dict(kind="program", program_id=pid, confirmed=True, request_id=f"job-{pid}")
+            code, receipt = self.api("POST", "/api/tasks", body)
+            self.assertEqual(code, 202, receipt)
+            self.wait_plan(pid)
+            duplicate = self.api("POST", "/api/tasks", body)[1]
+            self.assertEqual(duplicate["task"]["id"], receipt["task"]["id"])
+            self.end_plan()
+            wait_until(lambda: self.api("GET", receipt["status_url"])[1]["task"]["state"] == "completed")
+        self.assertEqual([w for w in self.model.writes if w[0] != 4], [(20, (pid, 0)) for pid in (15, 16, 17)])
+        self.assertFalse(any(code == 3051 for code, _ in self.vehicle.model.commands))
+
     def test_program_15_shortcut_queues_once_and_writes_only_the_plan_and_control_word(self):
         from mddriver.webhooks import Webhooks
         from tests.test_webhooks import endpoint
@@ -559,7 +572,9 @@ class FastApiServerTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.api("POST", path, body)[0], 400)
         revision = self.api("GET", "/api/config")[1]["connection_id"]
-        for params in ({"int2": 1}, {"int3": 1}, {"program_id": 16}):
+        for params in ({"int2": 1}, {"int3": 1}, {"program_id": 18},
+                       {"program_id": 16, "int2": 1}, {"program_id": 17, "int2": 1},
+                       {"program_id": 16, "int3": 1}, {"program_id": 17, "int3": 1}):
             body = {"program_id": 15, "confirmed": True, **params}
             self.assertEqual(self.api("POST", "/api/tasks", {**body, "kind": "program"})[0], 400)
             self.assertEqual(self.api("POST", "/api/programs/start", {**body, "connection_id": revision})[0], 400)
