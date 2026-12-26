@@ -122,6 +122,8 @@ class E350Service:
         )
 
     def _check_targets(self, targets, pickup):
+        if self.controller is None:
+            raise RuntimeError("请先开通真机控制并确认限值")
         limits = self.controller.limits
         if (
             not targets["angle"]
@@ -200,6 +202,8 @@ class E350Service:
                         worker.update(phase="waiting", note="等待自动核对握手")
                         self.revision = randbits(48)
                     return
+                if self.original is None:
+                    raise RuntimeError("请先保存电批连接并刷新设置")
                 targets = {"torque": body.torque, "speed": body.speed, "angle": body.angle}
                 preset = body.pickup.model_dump() if body.pickup else None
                 if body.pickup_enabled and not preset:

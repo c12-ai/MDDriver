@@ -7,6 +7,7 @@ import socket
 import struct
 import threading
 import time
+from typing import TypedDict, Unpack
 
 from . import events, parameters
 from .telemetry import DOUBLE_WORDS, ExceptionResponse, check_span, holding, receive, task as decode_result
@@ -147,6 +148,48 @@ class PickupReleased(Cancelled):
     """The robot lowered the pickup request while the session was still valid."""
 
 
+class DriveState(TypedDict, total=False):
+    """Live fields are populated as the controller reads the device."""
+
+    task: int
+    busy: bool
+    uncertain: bool
+    note: str
+    status: str
+    op: str
+    source: str
+    current: bool
+    trace: str | None
+    mode: int
+    outputs: int
+    aux: int
+    first_speed: int
+    third_speed: int
+    free_speed: int
+    free_limit: int
+    rpm: int
+    fault: int
+    torque: int
+    angle: int
+    speed: int
+    reverse: int
+    reverse_angle: float
+    reverse_limit: int
+    duration: int
+    tightening_type: int
+    first_angle: int
+    first_limit: int
+    seat: int
+    finish: int
+    hold: int
+    float_angle: int
+    slip_angle: int
+    start_ack_ms: int
+    reverse_steps: list[list[int]]
+    pickup_ok: bool
+    result: dict[str, str | float | int] | None
+
+
 class Controller:
     def __init__(self, limits, gate, prepare):
         self.limits, self.gate, self.prepare = limits, gate, prepare
@@ -156,7 +199,7 @@ class Controller:
         self.revision = secrets.randbits(48)
         self.ready_until = 0
         self.closing = False
-        self.data = {"task": 0, "busy": False, "uncertain": False, "note": "请先读取驱动器", "status": "未读取"}
+        self.data: DriveState = {"task": 0, "busy": False, "uncertain": False, "note": "请先读取驱动器", "status": "未读取"}
         self.worker = None
 
     def state(self):
@@ -165,7 +208,7 @@ class Controller:
                 self.data, limits=self.limits, revision=self.revision, ready=time.monotonic() < self.ready_until
             )
 
-    def update(self, **fields):
+    def update(self, **fields: Unpack[DriveState]):
         with self.lock:
             self.data.update(fields)
 
@@ -287,7 +330,7 @@ class Controller:
         with events.operation(trace):
             self.run(op, body)
 
-    def robot_action(self, op, targets, deadline, guard):
+    def robot_action(self, op, targets, deadline, guard, *, owner=None):
         """Run on the handshake thread. No HTTP action or heartbeat can select this path."""
         with self.lock:
             if self.closing or self.data["uncertain"] or not self.gate.acquire(blocking=False):
@@ -309,7 +352,7 @@ class Controller:
                 "note": "核对机器人请求和电批配方",
                 "result": None,
             }
-        self.run(op, {"current": True, **targets}, guard=guard)
+        self.run(op, {"current": True, **targets}, guard=guard, owner=owner)
         return self.state()
 
     def shutdown(self):
@@ -634,8 +677,9 @@ class Controller:
                 raise OSError("停止未确认")
             time.sleep(0.06)
 
-    def run(self, op, body, *, guard=None):
+    def run(self, op, body, *, guard=None, owner=None):
         link = None
+        attempt_id = secrets.token_hex(16) if op == "tighten" else None
         release = op == "stop"
         uncertain = self.data["uncertain"]
         status, note = "未启动", ""
@@ -791,8 +835,11 @@ class Controller:
                                         (before + 1) % 2**32,
                                         time.time_ns() // 1000000,
                                         payload,
+                                        source="robot" if guard else "manual",
+                                        owner=owner,
+                                        attempt_id=attempt_id,
                                     )
-                                    events.emit("recorded", counter=after, unit=link.unit)
+                                    events.emit("recorded", counter=after, unit=link.unit, attempt_id=attempt_id)
                                 self.update(result=result)
                                 status = "拧紧" + result["result"]
                 elif guard:

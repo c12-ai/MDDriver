@@ -12,6 +12,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from threading import Thread
+from typing import cast
 from unittest.mock import patch
 
 from mddriver.config import RobotConfig
@@ -20,6 +21,7 @@ from mddriver.e350.routes import ConnectionSettings
 from mddriver.e350.service import E350Service
 from mddriver.robot import RobotController
 from mddriver.web import Connection, WebServer
+from tests import required
 from tests.modbus_peer import FlexivSimulator
 from tests.test_e350_drive import Device
 from tests.test_fastapi_sse import wait_until
@@ -27,12 +29,27 @@ from tests.test_fastapi_sse import wait_until
 PAYLOAD = struct.pack(">HHIHH", 0, 712, 400, 581, 0)
 
 
+class Gateway(ThreadingTCPServer):
+    functions: list[int]
+    device: Device
+    count: int
+    result: bytes
+    stuck: bool
+    no_rotation: bool
+    running: bool
+    increment: int
+    task: int
+    result_code: int
+
+
 class SimulatedE350(StreamRequestHandler):
+
     def handle(self):
+        server = cast(Gateway, self.server)
         while raw := self.rfile.read(12):
             tx, _, _, unit, fn, reg, count = struct.unpack(">HHHBBHH", raw)
-            self.server.functions.append(fn)
-            device = self.server.device
+            server.functions.append(fn)
+            device = server.device
             if unit == 127:
                 return  # simulate a disconnected unit
             if fn == 16:
@@ -44,44 +61,52 @@ class SimulatedE350(StreamRequestHandler):
             if fn == 6:
                 device.write(reg, count)
                 if reg == drive.DI and not count & 15:
-                    device.values[drive.DO] = int(getattr(self.server, "stuck", False))
+                    device.values[drive.DO] = int(getattr(server, "stuck", False))
                     device.values[drive.RPM] = 0
-                if reg == drive.DI and count & 15 == 8 and not getattr(self.server, "no_rotation", False):
+                if reg == drive.DI and count & 15 == 8 and not getattr(server, "no_rotation", False):
                     device.values[drive.RPM] = device.values.get(0xE138 + ((count >> 4) & 15) * 100, 0)
                 if reg == drive.DI and count & 15 == 1:
                     task = (count >> 4) & 15
-                    device.values[drive.DO] = 1 if getattr(self.server, "running", False) else 2
-                    self.server.count = (self.server.count + getattr(self.server, "increment", 1)) % 2**32
-                    self.server.result = struct.pack(
+                    device.values[drive.DO] = 1 if getattr(server, "running", False) else 2
+                    server.count = (server.count + getattr(server, "increment", 1)) % 2**32
+                    server.result = struct.pack(
                         ">HHIHH",
-                        getattr(self.server, "task", task),
+                        getattr(server, "task", task),
                         device.values[drive.TORQUE + task * 100],
                         400,
                         581,
-                        getattr(self.server, "result_code", 0),
+                        getattr(server, "result_code", 0),
                     )
                 self.wfile.write(raw)
                 continue
             value = device.value(reg) % (1 << (16 * count))
-            data = {drive.COUNT: struct.pack(">I", self.server.count), 0x20C8: self.server.result}.get(
+            data = {drive.COUNT: struct.pack(">I", server.count), 0x20C8: server.result}.get(
                 reg, value.to_bytes(2 * count, "big")
             )
             self.wfile.write(struct.pack(">HHHBBB", tx, 0, 3 + len(data), unit, fn, len(data)) + data)
 
 
 class E350ApiTests(unittest.TestCase):
+    @property
+    def service(self) -> E350Service:
+        return required(self.server.e350)
+
+    @property
+    def controller(self) -> drive.Controller:
+        return required(self.service.controller)
+
     def robot_fixture(self):
         peer = self.enterContext(FlexivSimulator())
         robot = RobotController(RobotConfig(host="127.0.0.1", port=peer.port))
         robot.connect()
         self.addCleanup(robot.disconnect)
         self.server.connection = Connection(45, robot, True)
-        self.addCleanup(self.server.e350.handshake.close)
+        self.addCleanup(self.service.handshake.close)
         self.model = peer.model
         self.model.motor_on = True
         self.model._running_until = time.monotonic() + 60
         self.assertEqual(self.call("/e350/api/connection", self.settings())[0], 200)
-        self.auto = self.server.e350.handshake
+        self.auto = self.service.handshake
         self.device = self.gateway.device
 
     def arm(
@@ -110,7 +135,7 @@ class E350ApiTests(unittest.TestCase):
 
     def test_auto_handshake_waits_for_control_recovery_and_new_edges_without_a_browser(self):
         self.robot_fixture()
-        robot = self.server.connection.controller
+        robot = required(self.server.connection.controller)
         robot.blocked_reason = "控制结果未确认"
         pickup = {"speed": -60, "limit": 150, "duration_ms": 2000}
         self.arm(action="save", pickup=pickup, cap_steps=True)
@@ -144,10 +169,10 @@ class E350ApiTests(unittest.TestCase):
         self.arm(cap_steps=True)
         self.phase("ready")
         self.arm(action="disable")
-        service = self.server.e350
+        service = self.service
         before = service.path.read_bytes()
         with WebServer(0, managed=True, e350_config=service.path) as restarted:
-            restored = restarted.e350.handshake
+            restored = required(restarted.e350).handshake
             wait_until(lambda: restored.state()["phase"] == "waiting")
             self.assertFalse(restored.enabled)
             self.model.vision_bits = {32}
@@ -170,7 +195,7 @@ class E350ApiTests(unittest.TestCase):
         self.arm(action="disable")
         self.assertTrue(self.auto.state()["manual_debug"])
         self.model.vision_bits = {32}
-        self.server.e350.maintain_handshake(self.server)
+        self.service.maintain_handshake(self.server)
         self.assertFalse(self.auto.enabled)
         self.arm(action="auto", confirmed=False, expected=409)
         self.arm(action="auto")
@@ -181,8 +206,8 @@ class E350ApiTests(unittest.TestCase):
         self.model.vision_bits.clear()
         self.phase("ready")
         self.assertEqual(self.call("/e350/api/manual", {"action": "stop"})[0], 200)
-        wait_until(lambda: not self.auto.enabled and not self.server.e350.controller.state()["busy"])
-        self.server.e350.maintain_handshake(self.server)
+        wait_until(lambda: not self.auto.enabled and not self.controller.state()["busy"])
+        self.service.maintain_handshake(self.server)
         self.assertFalse(self.auto.enabled)
         self.assertTrue(self.auto.state()["stopped"])
         self.assertEqual(self.device.writes, [(drive.DI, drive.OFF)])
@@ -199,7 +224,7 @@ class E350ApiTests(unittest.TestCase):
             self.model.vision_bits = {32}
             self.phase("sync")
             self.assertTrue(self.auto.state()["busy"])
-            self.assertTrue(self.server.e350.motion_blocked())
+            self.assertTrue(self.service.motion_blocked())
             self.arm(action="disable", expected=409)
             status.speed["is_stop"] = True
             time.sleep(0.3)
@@ -214,6 +239,14 @@ class E350ApiTests(unittest.TestCase):
         entry = next(json.loads(r.getMessage().removeprefix("E350 ")) for r in logs.records if "agv_interlock" in r.getMessage())
         self.assertEqual((entry["stopped"], entry["emergency"], entry["navigation"]), (False, False, 0))
 
+    def test_missing_settings_stop_before_handshake_verification(self):
+        self.robot_fixture()
+        with patch.object(self.service, "original", None), patch.object(self.auto, "verify") as verify:
+            self.arm(expected=409)
+            verify.assert_not_called()
+        self.assertFalse(self.auto.enabled)
+        self.assertEqual(self.device.writes, [])
+
     def test_stop_during_verification_wins_over_enable(self):
         self.robot_fixture()
         verify = self.auto.verify
@@ -224,7 +257,7 @@ class E350ApiTests(unittest.TestCase):
 
         with patch.object(self.auto, "verify", interrupt):
             self.arm(expected=409)
-        self.server.e350.maintain_handshake(self.server)
+        self.service.maintain_handshake(self.server)
         self.assertFalse(self.auto.enabled)
         self.assertTrue(self.auto.state()["stopped"])
         self.assertEqual(self.device.writes, [])
@@ -234,7 +267,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(self.call("/api/tasks/pause", {})[0], 200)
         device = self.gateway.device
         device.values.update({0xE169: 500, 0xE157: 400, 0xE155: 0})
-        state = self.server.e350.controller.state
+        state = self.controller.state
 
         def run(action, code=200, **data):
             req = {"action": action, "revision": state()["revision"], "current": True, **data}
@@ -275,13 +308,13 @@ class E350ApiTests(unittest.TestCase):
         )
         response = conn.getresponse()
         self.assertEqual(response.getheader("Connection"), "close")
-        self.assertRegex(response.getheader("X-E350-Trace"), "^[0-9a-f]{16}$")
+        self.assertRegex(required(response.getheader("X-E350-Trace")), "^[0-9a-f]{16}$")
         response.read()
 
     def test_manual_pickup_has_no_false_success_or_tightening_log(self):
         self.assertEqual(self.call("/e350/api/connection", self.settings())[0], 200)
         self.assertEqual(self.call("/api/tasks/pause", {})[0], 200)
-        state = self.server.e350.controller.state
+        state = self.controller.state
 
         def run(action, **data):
             code, result = self.call(
@@ -321,7 +354,7 @@ class E350ApiTests(unittest.TestCase):
         self.phase("ready")
         for i in range(2):
             self.model.vision_bits = {33}
-            wait_until(lambda: self.server.e350.controller.state().get("rpm") == -60)
+            wait_until(lambda: self.controller.state().get("rpm") == -60)
             self.assertTrue(self.model.coils[99])
             self.assertFalse(self.model.coils[100])
             time.sleep(0.18)
@@ -343,7 +376,7 @@ class E350ApiTests(unittest.TestCase):
         self.model.vision_bits = set()
         self.phase("ready")
         self.arm(action="disable")
-        restarted = E350Service(self.server.e350.path)
+        restarted = E350Service(self.service.path)
         self.addCleanup(restarted.close)
         self.assertFalse(restarted.handshake.enabled)
         self.assertEqual(restarted.handshake.state()["pickup"], pickup)
@@ -376,7 +409,7 @@ class E350ApiTests(unittest.TestCase):
         self.arm(pickup={"speed": -50, "limit": 200, "duration_ms": 1500})
         self.phase("ready")
         self.model.vision_bits = {33}
-        wait_until(lambda: self.server.e350.controller.state().get("rpm") == -50)
+        wait_until(lambda: self.controller.state().get("rpm") == -50)
         self.model.vision_bits = set()
         self.phase("fault")
         self.assertTrue(self.auto.state()["pickup_busy"])
@@ -403,6 +436,10 @@ class E350ApiTests(unittest.TestCase):
         self.assertTrue(self.auto.state()["ok"])
         self.assertEqual(self.device.writes, [(drive.DI, 0x8011), (drive.DI, 0x8010)])
         self.assertEqual(self.store.query("")["total"], 1)
+        row = self.store.query("")["rows"][0]
+        self.assertEqual(row["source"], "robot")
+        self.assertIsNone(row["driver_task_id"])
+        self.assertEqual(len(row["attempt_id"]), 32)
         self.model.vision_bits = set()
         self.phase("ready")
         self.assertEqual(
@@ -426,7 +463,7 @@ class E350ApiTests(unittest.TestCase):
         self.phase("ready")
         self.arm(action="disable")
         self.assertFalse(self.auto.enabled)
-        restarted = E350Service(self.server.e350.path)
+        restarted = E350Service(self.service.path)
         self.addCleanup(restarted.close)
         self.assertEqual((restarted.handshake.targets["angle"], restarted.handshake.timeout_ms), (3600, 3000))
         self.assertFalse(restarted.handshake.enabled)
@@ -486,7 +523,7 @@ class E350ApiTests(unittest.TestCase):
         self.phase("fault")
         self.assertTrue(self.auto.state()["busy"])
         self.assertFalse(self.auto.state()["done"])
-        self.assertTrue(self.server.e350.controller.state()["uncertain"])
+        self.assertTrue(self.controller.state()["uncertain"])
         self.arm(expected=409)
         self.assertEqual(self.model.write_log[-1], (5, 96, (1,)))
 
@@ -497,7 +534,7 @@ class E350ApiTests(unittest.TestCase):
         self.phase("ready")
         self.model.vision_bits = {32}
         wait_until(lambda: bool(self.device.writes))
-        self.assertTrue(self.server.e350.motion_blocked())
+        self.assertTrue(self.service.motion_blocked())
         self.assertEqual(self.call("/api/tasks/resume", {})[0], 409)
         self.assertEqual(self.call("/e350/api/connection", self.settings())[0], 409)
         self.model.paused = True
@@ -519,7 +556,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertFalse(self.auto.state()["ok"])
         self.assertEqual(self.device.writes, [(0xE13A, 3600)])
         self.assertIn("读回不符", self.auto.state()["note"])
-        self.assertTrue(self.server.e350.motion_blocked())
+        self.assertTrue(self.service.motion_blocked())
         self.assertEqual(self.call("/api/tasks/resume", {})[0], 409)
 
     def test_robot_handshake_stops_on_session_loss_and_requires_new_low(self):
@@ -530,12 +567,12 @@ class E350ApiTests(unittest.TestCase):
         self.model.vision_bits = {32}
         wait_until(lambda: bool(self.device.writes))
         with self.server.operation:
-            self.server.connection.controller.disconnect()
+            required(self.server.connection.controller).disconnect()
         self.phase("fault")
         self.assertEqual(self.device.writes[-1], (drive.DI, drive.OFF))
         self.assertNotIn((5, 97, (1,)), self.model.write_log)
         self.arm(expected=409)
-        self.server.connection.controller.connect()
+        required(self.server.connection.controller).connect()
         self.arm()
         wait_until(lambda: self.auto.state()["req"])
         self.assertEqual(self.auto.state()["phase"], "sync")
@@ -544,7 +581,7 @@ class E350ApiTests(unittest.TestCase):
     def test_lan_switch_direct_torque_and_angle_readback_1400(self):
         from ipaddress import IPv4Network
 
-        service = self.server.e350
+        service = self.service
         service.operator = "192.0.2.1"
         service.lan = IPv4Network("127.0.0.0/24")
         config = self.settings()
@@ -556,7 +593,7 @@ class E350ApiTests(unittest.TestCase):
         device.values.update({k + 200: v for k, v in device.values.items() if k >= drive.TORQUE})
 
         def send(action, **data):
-            state = service.controller.state
+            state = required(service.controller).state
             url = "/e350/api/manual"
             code, result = self.call(url, dict(data, action=action, revision=state()["revision"]))
             self.assertEqual(code, 200, result)
@@ -623,7 +660,7 @@ class E350ApiTests(unittest.TestCase):
                 0xE135: 20000,
             }
         )
-        state = self.server.e350.controller.state
+        state = self.controller.state
 
         def submit(action, **kwargs):
             code, result = self.call("/e350/api/manual", dict(kwargs, action=action, revision=state()["revision"]))
@@ -648,7 +685,7 @@ class E350ApiTests(unittest.TestCase):
         result = submit("tighten", cap_steps=True, **target)
         self.assertEqual(result["result"]["torque"], 1.4)
         self.assertEqual(result["third_speed"], 200)
-        self.server.e350.controller.worker.join(2)
+        required(self.controller.worker).join(2)
         data = [json.loads(r.getMessage().removeprefix("E350 ")) for r in logs.records]
         rows = [r for r in data if r["trace"] == result["trace"]]
         for event in ("request", "accepted", "first_heartbeat", "feedback", "counter", "recorded", "finished"):
@@ -697,7 +734,7 @@ class E350ApiTests(unittest.TestCase):
 
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.gateway = self.enterContext(ThreadingTCPServer(("127.0.0.1", 0), SimulatedE350))
+        self.gateway = self.enterContext(Gateway(("127.0.0.1", 0), SimulatedE350))
         self.gateway.functions = []
         self.gateway.device = Device()
         self.gateway.result = PAYLOAD
@@ -709,7 +746,7 @@ class E350ApiTests(unittest.TestCase):
         path = folder / "e350.toml"
         path.write_text(f'mode="tcp"\nport={self.gateway.server_address[1]}\nadmin_key_env="E350_TEST_ADMIN"\n')
         self.server = self.enterContext(WebServer(0, managed=True, e350_config=path))
-        self.store = self.server.e350.store
+        self.store = required(self.service.store)
         thread = Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -789,7 +826,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(saved["defaults"]["free_duration_ms"], 1550)
         self.assertEqual(saved["defaults"]["bounds"]["max_rpm"], 500)
         self.assertEqual(self.call("/e350/api/handshake", body)[0], 409)
-        service = self.server.e350
+        service = self.service
         stored = tomllib.loads(service.path.read_text())
         self.assertEqual(stored["manual_entry_angle"], 4215)
         self.assertEqual(stored["robot_angle"], 18500)
@@ -815,7 +852,7 @@ class E350ApiTests(unittest.TestCase):
     def test_invalid_process_defaults_do_not_change_file_or_station_limits(self):
         code, info = self.call("/e350/api/connection", self.settings())
         self.assertEqual(code, 200)
-        original = self.server.e350.path.read_bytes()
+        original = self.service.path.read_bytes()
         body = {
             "action": "save", "revision": info["revision"], "torque": 900, "speed": 400, "angle": 18000,
             "timeout_ms": 9000,
@@ -831,8 +868,8 @@ class E350ApiTests(unittest.TestCase):
             ({"torque": 1400, "speed": 600}, 400),
         ):
             self.assertEqual(self.call("/e350/api/handshake", {**body, **changes})[0], expected)
-        self.assertTrue(self.server.e350.path.read_bytes() == original)
-        self.assertEqual(self.server.e350.info()["defaults"], info["defaults"])
+        self.assertTrue(self.service.path.read_bytes() == original)
+        self.assertEqual(self.service.info()["defaults"], info["defaults"])
         self.assertEqual(self.gateway.device.writes, [])
 
     def test_manual_page_shares_live_controls_without_starting_the_device(self):
@@ -892,7 +929,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertGreater(self.store.query("")["until"], clear["until"])
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("select sum(deleted) from deletion_audit").fetchone()[0], 7)
-        self.server.e350.admin = None
+        self.service.admin = None
         self.assertEqual(self.call(url, clear, admin)[0], 403)
 
     def test_manual_motion_requires_idle_queue_and_blocks_resume(self):
@@ -900,7 +937,7 @@ class E350ApiTests(unittest.TestCase):
 
         controller = Mock()
         controller.state.return_value = {"busy": True, "uncertain": False}
-        with patch.object(self.server.e350, "controller", controller):
+        with patch.object(self.service, "controller", controller):
             self.assertEqual(self.call("/e350/api/manual", {"action": "tighten"})[0], 409)
             controller.submit.assert_not_called()
             self.assertEqual(self.call("/api/tasks/pause", {})[0], 200)
@@ -921,17 +958,17 @@ class E350ApiTests(unittest.TestCase):
         self.assertFalse(service.info()["configured"])
         params = {"revision": service.revision, "host": "127.0.0.1", "port": self.gateway.server_address[1]}
         with self.assertRaises(ValueError):
-            service.update(ConnectionSettings(**params, unit=127), True)
+            service.update(ConnectionSettings.model_validate({**params, "unit": 127}), True)
         self.assertFalse(service.path.exists())
-        service.update(ConnectionSettings(**params, unit=5), True)
-        self.assertEqual(service.recorder.units, [5])
+        service.update(ConnectionSettings.model_validate({**params, "unit": 5}), True)
+        self.assertEqual(required(service.recorder).units, [5])
         self.assertIsNone(service.controller)
         service.close()
         service.path.write_text(service.path.read_text() + 'database="first.sqlite3"\n')
         loaded = E350Service(service.path)
         self.addCleanup(loaded.close)
         self.assertEqual(loaded.info()["config"], service.info()["config"])
-        self.assertEqual(loaded.recorder.units, [5])
+        self.assertEqual(required(loaded.recorder).units, [5])
         self.assertEqual(set(self.gateway.functions), {3})
 
     def settings(self):
@@ -972,7 +1009,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertFalse(setup.in_lan("192.168.1.75"))
         with patch.dict(os.environ, {"MDDRIVER_E350_LAN": "0.0.0.0/0"}), self.assertRaises(ValueError):
             E350Service()
-        service = self.server.e350
+        service = self.service
         params = self.settings()
         with patch.object(service, "operator", "192.0.2.1"), patch.object(service, "lan", setup.lan):
             spoof = {"X-Forwarded-For": "192.168.0.75"}
@@ -992,7 +1029,7 @@ class E350ApiTests(unittest.TestCase):
     def test_reconfigure_validation_and_authorization(self):
         params = self.settings()
         url = "/e350/api/connection"
-        service = self.server.e350
+        service = self.service
         with patch.object(service, "operator", "192.0.2.1"):
             self.assertFalse(self.call("/e350/api/status")[1]["can_configure"])
             self.assertEqual(self.call(url, params)[0], 403)
@@ -1012,14 +1049,14 @@ class E350ApiTests(unittest.TestCase):
         params["unit"] = 3
         self.assertEqual(self.call(url, params)[0], 400)
         del params["control"]
-        service.controller.update(uncertain=True)
+        required(service.controller).update(uncertain=True)
         self.assertEqual(self.call(url, params)[0], 409)
-        service.controller.update(uncertain=False)
+        required(service.controller).update(uncertain=False)
         code, info = self.call(url, params)
         self.assertEqual(code, 200)
         self.assertIsNone(info["control"])
         self.assertFalse(tomllib.loads(service.path.read_text())["manual"])
-        self.assertEqual(service.recorder.units, [3])
+        self.assertEqual(required(service.recorder).units, [3])
         self.assertEqual(set(self.gateway.functions), {3})
         service.path.write_text(service.path.read_text() + "# changed outside MDDriver\n")
         self.assertEqual(self.call(url, self.settings())[0], 409)
@@ -1053,6 +1090,10 @@ class E350ApiTests(unittest.TestCase):
             [(drive.TORQUE, 650), (drive.SPEED, 250), (drive.DI, drive.FORWARD), (drive.DI, drive.OFF)],
         )
         self.assertEqual(self.store.query("")["total"], 1)
+        row = self.store.query("")["rows"][0]
+        self.assertEqual(row["source"], "manual")
+        self.assertIsNone(row["driver_task_id"])
+        self.assertEqual(len(row["attempt_id"]), 32)
         self.assertEqual(self.store.query("")["rows"][0]["torque"], 0.65)
         self.assertEqual(
             self.call(url, {"action": "tighten", "revision": result["revision"] - 1, "torque": 650, "speed": 250})[0],
@@ -1070,7 +1111,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(self.store.query("")["total"], 1)
 
     def command(self, action, code=200, **body):
-        ctrl = self.server.e350.controller
+        ctrl = self.controller
         rev = ctrl.state()["revision"]
         status, data = self.call("/e350/api/manual", {"action": action, "revision": rev, **body})
         self.assertEqual(status, code, data)
@@ -1095,8 +1136,8 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(code, 200)
         for key, value in changed.items():
             self.assertEqual(info["config"][key], value)
-            self.assertEqual(tomllib.loads(self.server.e350.path.read_text())[key], value)
-        self.assertEqual(self.server.e350.monitor.timeout, 0.5)
+            self.assertEqual(tomllib.loads(self.service.path.read_text())[key], value)
+        self.assertEqual(self.service.monitor.timeout, 0.5)
         base = "/e350/api/parameters"
         groups = self.call(base)[1]["groups"]
         self.assertEqual(len(groups), 7)
@@ -1106,7 +1147,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(self.call(base + "?group=basic&task=16")[0], 422)
         self.assertEqual(self.call(base + "?group=unknown")[0], 400)
         self.assertEqual(self.gateway.device.writes, [])
-        self.assertIsNone(self.server.e350.monitor.sock)
+        self.assertIsNone(self.service.monitor.sock)
 
     def test_typed_parameter_writes_stale_read_and_confirmation(self):
         self.enable()
@@ -1178,7 +1219,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(self.call("/e350/api/metrics")[0], 409)
         self.assertEqual(self.call("/e350/api/manual", {"action": "stop"})[0], 403)
         self.assertEqual(self.call("/e350/api/history")[0], 200)
-        service = self.server.e350
+        service = self.service
         self.assertIsNone(service.monitor.sock)
         self.assertFalse(tomllib.loads(service.path.read_text())["enabled"])
         offline = self.call(path)[1]

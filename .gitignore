@@ -17,3 +17,4 @@ mddriver-agv.log*
 *.sqlite3*
 webhook.local.toml
 e350.local.toml
+/node_modules/

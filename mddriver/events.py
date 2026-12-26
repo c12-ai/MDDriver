@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from threading import Lock
 from typing import Any
+from uuid import uuid4
 
 Event = tuple[int, str, dict[str, Any]]
 QUEUE_SIZE = 128
@@ -25,8 +26,14 @@ class EventBus:
     def __init__(self) -> None:
         self._lock = Lock()
         self._seq = 0
+        self.generation = uuid4().hex
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Event]]] = set()
         self._global_streams = 0
+
+    @property
+    def sequence(self) -> int:
+        with self._lock:
+            return self._seq
 
     @property
     def has_global_subscribers(self) -> bool:
@@ -44,7 +51,7 @@ class EventBus:
         return seq
 
     @asynccontextmanager
-    async def subscribe(self, *, global_stream: bool = False) -> AsyncIterator[asyncio.Queue[Event]]:
+    async def subscribe(self, *, global_stream: bool = False) -> AsyncGenerator[asyncio.Queue[Event], None]:
         entry = (asyncio.get_running_loop(), asyncio.Queue[Event](maxsize=QUEUE_SIZE))
         with self._lock:
             self._subscribers.add(entry)

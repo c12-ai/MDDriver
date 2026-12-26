@@ -152,8 +152,12 @@ API 客户端使用 `POST /api/tasks/recover`。`connection_id` 和 `agv_connect
 | 13 | 放置水盘到 stage | LM1 |
 | 14 | 从 stage 取水盘 | LM1 |
 | 15 | 当前工位直接执行，不写盘号或拍照类型 | 当前工位，不自动导航 |
+| 16 | 安装两根导轨 | 当前工位，不自动导航 |
+| 17 | 背板锁附 | 当前工位，不自动导航 |
 
 `program_id` 通过 `IntIn0` 写入工程 ID，`int2` 写入 `IntIn2`。程序 1 可省略 `int2`。程序 2 的 `int2` 为 `0`（关机）或 `1`（开机），省略时按 `1` 写入。程序 3–11、13、14 必须传入盘号。任务页和 API 使用相同的盘号限制。
+
+程序 16（安装两根导轨）和 17（背板锁附）与 15 共用当前工位执行逻辑。通过 `POST /api/tasks` 提交，沿用队列、授权及设备联锁。三者均不自动导航，不接受 int2、int3。程序 15 专用接口不接受其他程序号。程序目录不证明现场已安装相应机械臂程序，使用前须独立核验工艺、工位和程序映射。
 
 程序 15 在执行时所在的工位启动，调用方须确认该工位适合现场程序。可用专用接口或原有 `POST /api/tasks` 提交，也可在队列空闲时用 `POST /api/programs/start` 直接启动。程序 15 不接受 `int2` 和 `int3`，保留 AGV 停稳、机械臂启动、电批空闲等联锁及 `BitIn12` 标定逻辑。详见[程序 15 调用说明](DOWNSTREAM.md#程序-15)。
 
@@ -512,7 +516,12 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 
 ## 本机验证
 
+从源码目录运行以下检查。Node.js、npm 和类型声明只用于开发，现场运行与工作台升级不依赖它们。
+
 ```bash
+uv run --locked --with ty==1.5.0 ty check --error-on-warning
+npm ci --ignore-scripts
+npm run typecheck
 uv run --locked python -m unittest discover -s tests -v
 ```
 

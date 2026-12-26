@@ -24,6 +24,7 @@ def _serve(
     cameras_config: Path | None = None,
     preview_enabled: bool = False,
     webhook_config: Path | None = None,
+    request_db: Path | None = None,
     e350_config: Path | None = None,
 ) -> None:
     """One FastAPI application on the public port serves the console, the flow API and the model API."""
@@ -48,6 +49,7 @@ def _serve(
         camera_hub=hub,
         preview_gate=PreviewGate(preview_enabled),
         webhook_config=webhook_config,
+        request_db=request_db,
         e350_config=e350_config,
     )
 
@@ -84,6 +86,7 @@ def main() -> None:
         "--cameras-config", type=Path, default=Path("cameras.json"), help="相机 SN 与名称映射文件（流程 API）"
     )
     parser.add_argument("--preview-enabled", action="store_true", help="启动时开启人工视频预览，默认关闭")
+    parser.add_argument("--request-db", type=Path, help="本机请求回执 SQLite 文件，不启用推送")
     parser.add_argument("--webhook-config", type=Path, help="任务回调配置 TOML")
     parser.add_argument("--e350-config", type=Path, help="E350 TCP 客户端与拧紧记录配置 TOML")
     args = parser.parse_args()
@@ -115,6 +118,7 @@ def main() -> None:
             cameras_config=args.cameras_config,
             preview_enabled=args.preview_enabled,
             webhook_config=args.webhook_config,
+            request_db=args.request_db,
             e350_config=args.e350_config,
         )
     except (OSError, ValueError) as error:

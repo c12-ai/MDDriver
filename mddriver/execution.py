@@ -22,8 +22,14 @@ class WorkflowExecution:
     def _check_execution_open(self) -> None:
         pass
 
+    def _program_started(self, connection: Connection) -> None:
+        pass
+
     def _task_progress(self, message: str) -> None:
         pass
+
+    def _program_progress(self, message: str, code: str) -> None:
+        self._task_progress(message)
 
     def _check_tool_idle(self) -> None:
         tool = self.server.e350
@@ -101,7 +107,7 @@ class WorkflowExecution:
     def _wait_for_program_completion(self, program_id: int) -> None:
         workflow = self.server.workflow
         assert workflow is not None
-        self._task_progress(f"程序 {program_id} 已启动，等待完成反馈")
+        self._program_progress(f"程序 {program_id} 已启动，等待完成反馈", "program_started")
         try:
             self._wait_until_program_stops(f"程序 {program_id}", 300)
         except Exception:
@@ -138,6 +144,9 @@ class WorkflowExecution:
             result = controller.start(routes=routes, plan_id=program_id)
             elapsed_ms = round((monotonic() - started_at) * 1000)
             workflow.record_start(program_id, result["outcome"], self._workflow_connection())
+            # Publish before releasing operation so the first REQ sees the confirmed owner.
+            if result["outcome"] == "started":
+                self._program_started(connection)
         result.update(program_id=program_id, int2=int2, int3=int3, bool12=routes[-1].value)
         diagnostic = record_startup(controller.config, program_id, robot, result, elapsed_ms)
         if result["outcome"] == "unknown":
@@ -167,7 +176,7 @@ class WorkflowExecution:
             if robot.paused != paused:
                 paused = robot.paused
                 message = "已暂停，等待继续或停止" if paused else "已继续，等待完成反馈"
-                self._task_progress(f"{label} {message}")
+                self._program_progress(f"{label} {message}", "program_paused" if paused else "program_resumed")
             if not robot.running and not paused:
                 return robot
             sampled = monotonic()

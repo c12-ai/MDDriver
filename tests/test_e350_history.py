@@ -2,6 +2,7 @@
 
 import csv
 import io
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -22,6 +23,24 @@ class HistoryTests(unittest.TestCase):
         self.monitor = Mock()
         self.monitor.lock = threading.RLock()
         self.rec = Recorder(self.db, self.monitor, lambda: ("/dev/ttyUSB0", ("127.0.0.1", 502), 8))
+
+    def test_upgrade_and_reopen(self):
+        path = Path(self.tmp.name) / "old.db"
+        db = sqlite3.connect(path)
+        with db:
+            db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY,stamp,unit,device,counter,number,torque,angle,elapsed,code,gap)")
+            db.execute("INSERT INTO records VALUES (1,200,1,'A',NULL,1,100,20,30,0,0)")
+        db.close()
+        store = Store(path)
+        store.commit("A", 1, 1, 100)
+        store.commit("A", 1, 2, 101, RESULT, source="robot", owner=("task", "req"), attempt_id="a")
+        store = Store(path)
+        self.assertEqual(store.query("")["rows"][0]["source"], "legacy")
+        row, = store.query("after_id=1")["rows"]
+        self.assertEqual((row["driver_task_id"], row["request_id"], row["attempt_id"]), ("task", "req", "a"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.commit("A", 1, 3, 102, RESULT, source="robot", owner=("task", "req"), attempt_id="a")
+        self.assertEqual(store.previous("A", 1), 2)
 
     def poll(self, *responses):
         self.monitor.read.side_effect = [x.to_bytes(4, "big") if isinstance(x, int) else x for x in responses]
@@ -80,6 +99,41 @@ class HistoryTests(unittest.TestCase):
         for bad in ("start=100&end=99", "unit=128", "page=0"):
             with self.assertRaises(ValueError):
                 self.db.query(bad)
+
+
+class OrderFilter(unittest.TestCase):
+    def test_query_is_bounded_by_original_capture_device_unit_and_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"history.sqlite3"
+            store = Store(path)
+            origin = store.query("")["capture_id"]
+            store.commit("unitA", 1, 0, 0)
+            store.commit("unitA", 1, 1, 7000, RESULT, source="robot", owner=("old", "req"), attempt_id="fast")
+            store.commit("unitA", 1, 2, 1, RESULT, source="robot", owner=("old", "req"), attempt_id="slow")
+            store.commit("unitA", 1, 3, 111, RESULT)
+            store.commit("unitA", 1, 4, 200, RESULT)
+            store.commit("unitA", 1, 5, 129, RESULT, source="robot", owner=("another", "req"), attempt_id="clash")
+            store.commit("unitB", 1, 0, 0)
+            store.commit("unitB", 1, 1, 110, RESULT)
+            with sqlite3.connect(path) as db:
+                db.executemany("INSERT INTO records SELECT ?,100,1,'unitA',?,1,100,20,30,0,0,'robot','new','new',?",
+                               ((i, i, str(i)) for i in range(7, 3001)))
+            store = Store(path)
+            query = f"capture_id={origin}&unit=1&after_id=0&device=unitA&request_id=req"
+            scoped = query + "&driver_task_id=old&start=100&end=200"
+            for until in (599, 600, 601, 3000):
+                data = store.query(scoped + "&until=" + str(until))
+                self.assertEqual(data["total"], 3)
+                self.assertEqual([r["id"] for r in data["rows"]], [1, 3, 2])
+                self.assertEqual(data["scope"]["driver_task_id"], "old")
+                self.assertEqual(data["capture_id"], origin)
+            self.assertEqual(store.query(query)["total"], 3)
+            self.assertEqual(store.query(scoped+"&until=2")["total"], 2)
+            self.assertEqual(store.query(scoped.replace("after_id=0", "after_id=2"))["total"], 1)
+            for bad in (query.replace(origin, "changed"), scoped+"&device=unitA", "request_id=req",
+                        query+"&driver_task_id=old", query.replace("unit=1", "unit=0")):
+                with self.assertRaises(ValueError):
+                    store.query(bad)
 
 
 if __name__ == "__main__":
