@@ -101,5 +101,40 @@ class HistoryTests(unittest.TestCase):
                 self.db.query(bad)
 
 
+class OrderFilter(unittest.TestCase):
+    def test_query_is_bounded_by_original_capture_device_unit_and_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"history.sqlite3"
+            store = Store(path)
+            origin = store.query("")["capture_id"]
+            store.commit("unitA", 1, 0, 0)
+            store.commit("unitA", 1, 1, 7000, RESULT, source="robot", owner=("old", "req"), attempt_id="fast")
+            store.commit("unitA", 1, 2, 1, RESULT, source="robot", owner=("old", "req"), attempt_id="slow")
+            store.commit("unitA", 1, 3, 111, RESULT)
+            store.commit("unitA", 1, 4, 200, RESULT)
+            store.commit("unitA", 1, 5, 129, RESULT, source="robot", owner=("another", "req"), attempt_id="clash")
+            store.commit("unitB", 1, 0, 0)
+            store.commit("unitB", 1, 1, 110, RESULT)
+            with sqlite3.connect(path) as db:
+                db.executemany("INSERT INTO records SELECT ?,100,1,'unitA',?,1,100,20,30,0,0,'robot','new','new',?",
+                               ((i, i, str(i)) for i in range(7, 3001)))
+            store = Store(path)
+            query = f"capture_id={origin}&unit=1&after_id=0&device=unitA&request_id=req"
+            scoped = query + "&driver_task_id=old&start=100&end=200"
+            for until in (599, 600, 601, 3000):
+                data = store.query(scoped + "&until=" + str(until))
+                self.assertEqual(data["total"], 3)
+                self.assertEqual([r["id"] for r in data["rows"]], [1, 3, 2])
+                self.assertEqual(data["scope"]["driver_task_id"], "old")
+                self.assertEqual(data["capture_id"], origin)
+            self.assertEqual(store.query(query)["total"], 3)
+            self.assertEqual(store.query(scoped+"&until=2")["total"], 2)
+            self.assertEqual(store.query(scoped.replace("after_id=0", "after_id=2"))["total"], 1)
+            for bad in (query.replace(origin, "changed"), scoped+"&device=unitA", "request_id=req",
+                        query+"&driver_task_id=old", query.replace("unit=1", "unit=0")):
+                with self.assertRaises(ValueError):
+                    store.query(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

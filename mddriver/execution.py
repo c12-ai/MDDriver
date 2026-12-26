@@ -28,6 +28,9 @@ class WorkflowExecution:
     def _task_progress(self, message: str) -> None:
         pass
 
+    def _program_progress(self, message: str, code: str) -> None:
+        self._task_progress(message)
+
     def _check_tool_idle(self) -> None:
         tool = self.server.e350
         if tool and tool.motion_blocked():
@@ -104,7 +107,7 @@ class WorkflowExecution:
     def _wait_for_program_completion(self, program_id: int) -> None:
         workflow = self.server.workflow
         assert workflow is not None
-        self._task_progress(f"程序 {program_id} 已启动，等待完成反馈")
+        self._program_progress(f"程序 {program_id} 已启动，等待完成反馈", "program_started")
         try:
             self._wait_until_program_stops(f"程序 {program_id}", 300)
         except Exception:
@@ -173,7 +176,7 @@ class WorkflowExecution:
             if robot.paused != paused:
                 paused = robot.paused
                 message = "已暂停，等待继续或停止" if paused else "已继续，等待完成反馈"
-                self._task_progress(f"{label} {message}")
+                self._program_progress(f"{label} {message}", "program_paused" if paused else "program_resumed")
             if not robot.running and not paused:
                 return robot
             sampled = monotonic()

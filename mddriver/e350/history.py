@@ -37,6 +37,8 @@ class Store:
                 stamp INTEGER NOT NULL, actor TEXT NOT NULL, unit INTEGER NOT NULL,
                 start INTEGER NOT NULL, end INTEGER NOT NULL, until_id INTEGER NOT NULL,
                 deleted INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS history_instance(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+            INSERT OR IGNORE INTO history_instance VALUES(1, lower(hex(randomblob(16))));
             CREATE TABLE IF NOT EXISTS progress(
                 device TEXT, unit INTEGER, counter INTEGER NOT NULL, PRIMARY KEY(device,unit));
             CREATE TABLE IF NOT EXISTS stations(unit INTEGER PRIMARY KEY);
@@ -49,6 +51,10 @@ class Store:
                         default = " NOT NULL DEFAULT 'legacy'" if name == "source" else ""
                         db.execute(f"ALTER TABLE records ADD COLUMN {name} TEXT{default}")
                 db.execute("CREATE UNIQUE INDEX IF NOT EXISTS by_attempt ON records(attempt_id)")
+                db.execute("CREATE INDEX IF NOT EXISTS by_request ON records(request_id,device,unit,driver_task_id,id) "
+                           "WHERE source='robot'")
+                db.execute("CREATE INDEX IF NOT EXISTS by_collection ON records(device,unit,stamp,id) "
+                           "WHERE source IN ('legacy','independent')")
                 db.execute("INSERT INTO stations SELECT ? WHERE NOT EXISTS (SELECT 1 FROM stations)", (initial_unit,))
 
     def units(self):
@@ -111,7 +117,19 @@ class Store:
             return removed
 
     def query(self, query, export=False):
-        opts = parse_qs(query, max_num_fields=10)
+        opts = parse_qs(query, max_num_fields=12, keep_blank_values=True)
+        scoped = bool(opts.keys() & {"request_id", "driver_task_id", "capture_id", "device"})
+        if scoped:
+            required = {"request_id", "capture_id", "device", "unit", "after_id"}
+            allowed = required | {"start", "end", "driver_task_id", "page", "until"}
+            if (export or not required <= opts.keys() <= allowed
+                    or any(len(v) != 1 or not v[0].strip() or len(v[0]) > 256 for v in opts.values())
+                    or ("driver_task_id" in opts and not {"start", "end"} <= opts.keys())):
+                raise ValueError("原单查询条件不完整")
+
+        else:
+            # Ordinary history links may leave optional fields empty.
+            opts = {k: v for k, v in opts.items() if v[0]}
 
         def num(key, default, low, high):
             n = int(opts.get(key, [default])[0])
@@ -128,6 +146,8 @@ class Store:
             raise ValueError("结束时间不能早于开始时间")
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            capture = db.execute("SELECT id FROM history_instance").fetchone()[0]
             last = db.execute("SELECT coalesce(max(id),0) FROM records").fetchone()[0]
             until = num("until", last, 0, 2**63 - 1)
             where = " WHERE stamp>=? AND stamp<? AND id<=?"
@@ -138,6 +158,22 @@ class Store:
             if unit:
                 where += " AND unit=?"
                 args.append(unit)
+            if scoped:
+                if not unit or opts["capture_id"][0] != capture:
+                    raise ValueError("采集实例或站号已变化")
+                device, rid = opts["device"][0], opts["request_id"][0]
+                after = num("after_id", 0, 0, 2**63 - 1)
+                # A directly owned attempt may have a skewed clock. Only independent
+                # observations are time-window candidates for manual reconciliation.
+                where = " WHERE id IN (SELECT id FROM records WHERE source='robot' AND request_id=? " \
+                        "AND device=? AND unit=? AND id>? AND id<=?"
+                args = [rid, device, unit, after, until]
+                if "driver_task_id" in opts:
+                    where += " AND driver_task_id=? UNION ALL SELECT id FROM records WHERE " \
+                             "source IN ('legacy','independent') AND device=? AND unit=? " \
+                             "AND stamp>=? AND stamp<? AND id>? AND id<=?"
+                    args.extend([opts["driver_task_id"][0], device, unit, start, end, after, until])
+                where += ")"
             sql = "SELECT * FROM records" + where + " ORDER BY stamp DESC,id DESC"
             if export:
                 return self.csv_rows(sql, args, offset)
@@ -150,7 +186,9 @@ class Store:
                 ).fetchone()
             )
             rows = db.execute(sql + " LIMIT ? OFFSET ?", (*args, PAGE, (page - 1) * PAGE))
-            return dict(summary, attribution_version=2, rows=[self.format_row(r) for r in rows], page=page, size=PAGE, until=until)
+            return dict(summary, attribution_version=2, order_filter_version=1, capture_id=capture,
+                        scope={key: opts[key][0] for key in opts if key not in ("page", "until")} if scoped else None,
+                        rows=[self.format_row(r) for r in rows], page=page, size=PAGE, until=until)
 
     @staticmethod
     def format_row(row):

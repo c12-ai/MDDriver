@@ -457,6 +457,15 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
         queued = runtime.task_queue.task_view(view["task_id"]) if runtime.task_queue is not None else None
         return {**view, "task": queued["task"] if queued else None}
 
+    @app.get("/api/task-receipts", tags=["tasks"], summary="按原请求号查本机受理回执")
+    def receipt(request_id: str):
+        if not 1 <= len(request_id) <= 128:
+            return json_response(400, {"ok": False, "message": "请求号无效"})
+        task = queue().request_view(request_id)
+        if task is None:
+            return json_response(404, {"ok": False, "message": "未找到请求回执，勿自动重发"})
+        return {"task": task, "generation": runtime.events.generation}
+
     @app.get("/api/tasks/{task_id}/deliveries", tags=["tasks"])
     def deliveries(task_id: str):
         """Delivery receipts, including after restart. No callback address or credentials returned."""
@@ -579,6 +588,7 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
 
         async def stream() -> AsyncIterator[bytes]:
             async with runtime.events.subscribe(global_stream=True) as bus:
+                sequence = runtime.events.sequence
                 snapshot = runtime.sse_snapshot()  # taken after subscribing, so no change is missed
                 yield sse("snapshot", snapshot)
                 last = {name: json.dumps(snapshot[name], sort_keys=True) for name in ("robot", "agv")}
@@ -586,7 +596,17 @@ def create_fastapi_app(runtime: MDDriverRuntime) -> FastAPI:
                 while not shutdown.is_set():
                     try:
                         seq, event, data = await asyncio.wait_for(bus.get(), timeout=1.0)
-                        yield sse(event, data, seq)
+                        if seq <= sequence:
+                            continue
+                        if seq != sequence + 1:
+                            # Coalescing dropped a message. Re-establish the view before accepting deltas.
+                            sequence = runtime.events.sequence
+                            snapshot = runtime.sse_snapshot()
+                            last = {name: json.dumps(snapshot[name], sort_keys=True) for name in ("robot", "agv")}
+                            yield sse("snapshot", snapshot, sequence)
+                        else:
+                            sequence = seq
+                            yield sse(event, data, seq)
                     except TimeoutError:
                         pass
                     now = monotonic()

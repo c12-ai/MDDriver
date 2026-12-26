@@ -44,6 +44,7 @@ from .programs import HOME_STATION, PLATES, PROGRAMS
 from .robot import RobotController, RobotControlUnknown, RobotStatus, StartRejected
 from .task_queue import QueueConflict, TaskQueue
 from .vision import VisionCoordinator
+from .webhook_store import Outbox
 from .webhooks import Webhooks
 from .workflow import Workflow, WorkflowUnknown
 
@@ -243,6 +244,7 @@ class MDDriverRuntime:
         camera_hub: CameraHubProtocol | None = None,
         preview_gate: PreviewGate | None = None,
         webhook_config: Path | None = None,
+        request_db: Path | None = None,
         e350_config: Path | None = None,
     ):
         if lan_network is not None and (not managed or IPv4Address(listen) not in lan_network):
@@ -263,9 +265,12 @@ class MDDriverRuntime:
         self.shutdown_event = Event()
         self.preview_gate = preview_gate or PreviewGate()
         self.preview_gate.on_change = self.publish_preview
-        if not managed and (webhook_config or e350_config):
-            raise ValueError("Webhook 和 E350 需要 --managed-api")
+        if not managed and (webhook_config or e350_config or request_db):
+            raise ValueError("Webhook、任务登记和 E350 需要 --managed-api")
+        if request_db and webhook_config:
+            raise ValueError("已启用回调时，任务登记共用回调数据库，请勿指定 --request-db")
         self.webhooks = Webhooks(webhook_config) if webhook_config else None
+        self.request_store = self.webhooks.store if self.webhooks else Outbox(request_db) if request_db else None
         self.e350 = None
         if managed:
             from .e350.service import E350Service
@@ -275,6 +280,8 @@ class MDDriverRuntime:
             except Exception:
                 if self.webhooks:
                     self.webhooks.close()
+                elif self.request_store:
+                    self.request_store.close()
                 raise
         self.vision = VisionCoordinator(self._publish_vision, self.webhooks) if managed else None
         self.workflow = Workflow() if managed else None
@@ -499,6 +506,8 @@ class MDDriverRuntime:
                 self.task_queue.close()
             if self.webhooks:
                 self.webhooks.close()
+            elif self.request_store:
+                self.request_store.close()
             with self.operation:
                 controller = self.connection.controller
                 if controller is not None:

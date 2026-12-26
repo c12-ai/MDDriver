@@ -405,16 +405,30 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual((final["verdict"], final["task"]["state"]), ("pass", "completed"))
         self.assertTrue(events.closed.wait(10))  # the stream ends with the task
 
+    def test_request_lookup_is_read_only_and_includes_generation(self):
+        self.assertEqual(self.api("POST", "/api/tasks/pause", {})[0], 200)
+        payload = {"kind": "program", "program_id": 15, "request_id": "lookup", "confirmed": True}
+        task = self.api("POST", "/api/tasks", payload)[1]["task"]
+        q = self.api("GET", "/api/tasks")[1]
+        self.assertEqual(q["request_lookup"], 1)
+        self.assertEqual(self.api("GET", "/api/task-receipts?request_id=other")[0], 404)
+        found = self.api("GET", "/api/task-receipts?request_id=lookup")[1]
+        self.assertEqual(found["generation"], q["generation"])
+        self.assertEqual(found["task"], dict(task, request_id="lookup"))
+        self.assertNotIn("callback_url", found["task"])
+        self.assertEqual(self.api("GET", "/api/tasks")[1]["pending"], [task])
+
     def test_current_station_programs_queue_without_navigation_or_extra_registers(self):
         for pid in (15, 16, 17):
-            body = dict(kind="program", program_id=pid, confirmed=True, request_id=f"job-{pid}")
+            body = {"kind": "program", "program_id": pid, "confirmed": True, "request_id": f"job-{pid}"}
             code, receipt = self.api("POST", "/api/tasks", body)
             self.assertEqual(code, 202, receipt)
             self.wait_plan(pid)
+            wait_until(lambda url=receipt["status_url"]: self.api("GET", url)[1]["task"]["event_code"] == "program_started")
             duplicate = self.api("POST", "/api/tasks", body)[1]
             self.assertEqual(duplicate["task"]["id"], receipt["task"]["id"])
             self.end_plan()
-            wait_until(lambda: self.api("GET", receipt["status_url"])[1]["task"]["state"] == "completed")
+            wait_until(lambda url=receipt["status_url"]: self.api("GET", url)[1]["task"]["state"] == "completed")
         self.assertEqual([w for w in self.model.writes if w[0] != 4], [(20, (pid, 0)) for pid in (15, 16, 17)])
         self.assertFalse(any(code == 3051 for code, _ in self.vehicle.model.commands))
 
@@ -440,6 +454,8 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual(self.model.write_log, [])
         self.assertEqual(self.api("POST", "/api/tasks/resume", {})[0], 200)
         self.wait_plan(15)
+        # The simulated running bit precedes the controller's original start acknowledgement.
+        wait_until(lambda: self.api("GET", receipt["status_url"])[1]["task"]["event_code"] == "program_started")
         self.assertEqual([write for write in self.model.writes if write[0] != 4], [(20, (15, 0))])
         self.assertTrue(self.model.control_word & (1 << 12))
         self.assertFalse(any(code == 3051 for code, _ in self.vehicle.model.commands))

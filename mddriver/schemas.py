@@ -463,6 +463,9 @@ class CurrentTaskResponse(Reply):
 
 class QueuedTaskView(Reply):
     id: str
+    event_code: str | None = None
+    event_at_ms: int | None = None
+    event_seq: int | None = None
     kind: Literal["program", "home", "navigate", "vision"]
     parameters: dict[str, Any]
     state: Literal["queued", "running", "completed", "failed", "unknown", "cancelled"]
@@ -470,6 +473,9 @@ class QueuedTaskView(Reply):
 
 
 class TaskQueueResponse(Reply):
+    request_lookup: int
+    receipts_persistent: bool
+    generation: str
     paused: bool
     pause_reason: str | None
     active: QueuedTaskView | None

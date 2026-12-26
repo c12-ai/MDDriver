@@ -37,8 +37,11 @@ Linux 离线包可将上述参数传给 `./start.sh`。仓库的 `start_service.
 ```
 
 - HTTP 202 表示任务已登记。普通任务读取 `task.id`，视觉任务也可直接读 `task_id`。保存 `status_url`。启用回调的任务另有 `callback_enabled: true` 与 `delivery_url`。所有相对路径都拼接到 MDDriver 服务地址。
-- 首次提交就生成唯一 `request_id`，长度 1–128。应先在下游保存该编号，因为通知可能先于 202 响应到达。丢失回执时，同一业务请求原样重试。若请求编号已绑定其他参数、任务类型或回调地址，返回 409。
-- 普通内存去重覆盖活动、等待及最近 30 条历史任务。带回调的请求编号另存 SQLite。任务离开内存后，原编号再次提交会返回 409 和原任务编号，避免重复动作。此时查询投递记录并核实实际结果。请勿自动换编号重发。
+- 首次提交就生成唯一 `request_id`，长度 1–128。应先在下游保存该编号，因为通知可能先于 202 响应到达。丢失回执时，先按原请求号查回执。未查到时保留待核，禁止自动重发。若请求编号已绑定其他参数、任务类型或回调地址，返回 409。
+- 默认内存去重覆盖活动、等待及最近 30 条历史任务。单机服务可在启动时传入 `--managed-api --request-db /path/to/requests.sqlite3`，路径位于本机可持续写入的数据目录。已有回调配置时共用回调库，不传 `--request-db`。新增注册覆盖启用后的带请求号任务，无法推断升级前未登记的业务请求。数据库仅限一个服务实例使用，备份时包含 WAL 已提交数据。
+- `GET /api/tasks` 返回 `generation`、`request_lookup` 与 `receipts_persistent`。查询 `GET /api/task-receipts?request_id=...` 时按 URL 编码传递原请求号。核对服务代次、设备连接、任务号、类型与完整参数。开启持久化后，任务离开内存再提交相同编号返回 409。重启时未完成请求标为 `unknown`，不会自动重新排队。保留回执直至明确完成人工核对与备份，目前不会自动删除。
+- 程序等待、暂停、继续分别报告 `program_started`、`program_paused`、`program_resumed`，同时提供单任务的 `event_seq` 和 `event_at_ms`。消息文字只作展示。SSE 断开重连或发现丢帧时以新快照为准。完成以原任务回执为准。
+- E350 历史保留归属版本 2。若响应含 `order_filter_version=1`，保存原始 `capture_id` 和 `until`。查询同一设备、从站及原单时传入 `capture_id,device,unit,after_id,driver_task_id,request_id,start,end`。直接记录按两个任务标识匹配，独立采集记录限于时间范围。分页固定首次查询的 `until` 并校验每页 `scope`。仅回查请求对应的直接记录时省略驱动任务号及起止时间。
 - 直接控制接口（例如 `/api/programs/start`）不提供任务回调和上述幂等保证。对结果未知的写操作，不自动重发。
 
 ### 程序 15
