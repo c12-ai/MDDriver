@@ -1,6 +1,14 @@
 'use strict';
 
-const element = (id) => document.getElementById(id);
+/** @import {RobotControl} from "../../types/controls" */
+/** @import {RobotConfig, AgvConfig, ArmFeedback, AgvFeedback, ManualEntry, RegisterWrite,
+ * Step, Navigation, Reply, DeviceResponse} from "../../types/devices" */
+/** @template {string} Id @param {Id} id */
+function element(id) {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`页面缺少控件 ${id}`);
+  return /** @type {RobotControl<Id>} */ (node);
+}
 const routeItemsList = element('route-items-list');
 const addRouteButton = element('add-route-button');
 const confirmation = element('confirmed');
@@ -12,6 +20,7 @@ const manualWriteValue = element('manual-write-value');
 const manualWriteBool = element('manual-write-bool');
 const manualWriteButton = element('manual-write-button');
 const manualWriteAddressHelp = element('manual-write-address-help');
+/** @type {ManualEntry[]} */
 const manualWriteHistory = [];
 const refreshButton = element('refresh-button');
 const disconnectButton = element('disconnect-button');
@@ -28,6 +37,7 @@ const connectionFields = {
   route_index: element('robot-route-index'),
 };
 const tcpInputs = [connectionFields.host, connectionFields.port];
+/** @type {(keyof typeof connectionFields)[]} */
 const settingsNumbers = ['unit_id', 'plan_id', 'route_index'];
 const ioFields = {
   inputs: {
@@ -55,7 +65,6 @@ const settingsInputs = [
   ...Object.values(ioFields.inputs),
   ...Object.values(ioFields.outputs),
 ];
-const configurationInputs = [...tcpInputs, ...settingsInputs];
 
 const statusFields = {
   remote: [['已启用', 'positive'], ['未启用', 'attention']],
@@ -67,26 +76,35 @@ const statusFields = {
   fault: [['有故障', 'negative'], ['无故障', 'positive']],
 };
 
+/** @type {Record<string,string>} */
 const stepLabels = { ok: '已完成', error: '失败', pending: '未执行' };
+/** @type {RobotConfig|null} */
 let config = null;
+/** @type {string|null} */
 let busy = null;
 let unknownOutcome = false;
 let staleConnectionMessage = '';
+/** @type {ArmFeedback|null} */
 let lastFeedback = null;
 let lastFeedbackTime = '';
 let feedbackCurrent = false;
+/** @type {number|null} */
 let pollTimer = null;
+/** @type {Promise<void>|null} */
 let pollRequest = null;
 let activeTab = 'robot';
 let nextRouteRowId = 1;
+/** @type {{id:number, primary:boolean, type:string, index:number|'', value:string|boolean}[]} */
 let routeItems = [{ id: 0, primary: true, type: 'int', index: 3, value: '' }];
 
+/** @param {string} type */
 function ioMetaForType(type) {
   if (type === 'bool') return { label: 'BitIn 编号', prefix: 'BitIn', max: 255 };
   if (type === 'float') return { label: 'FloatIn 编号', prefix: 'FloatIn', max: 31 };
   return { label: 'IntIn 编号', prefix: 'IntIn', max: 15 };
 }
 
+/** @param {string} type @param {number} index */
 function ioIndexToAddress(type, index) {
   if (type === 'bool') return 64 + index;
   if (type === 'float') return 52 + 2 * index;
@@ -106,6 +124,7 @@ function configuredHandshakeBits() {
   return bits;
 }
 
+/** @param {string} type @param {number} index */
 function describeWriteIndex(type, index, { isStartRoute = false } = {}) {
   const meta = ioMetaForType(type);
   if (!Number.isInteger(index) || index < 0 || index > meta.max) {
@@ -129,10 +148,11 @@ function describeWriteIndex(type, index, { isStartRoute = false } = {}) {
   return `float ${index}（mTFloatIn${index}）→ FC10 · HR ${address}–${address + 1}（32 位浮点，低字在前）`;
 }
 
+/** @param {string} type */
 function defaultIndexForType(type) {
   const used = new Set(routeItems.filter((item) => item.type === type).map((item) => Number(item.index)));
   if (type === 'int') {
-    const start = Number.isInteger(config?.route_index) ? config.route_index : 3;
+    const start = config && Number.isInteger(config.route_index) ? config.route_index : 3;
     for (let idx = start; idx <= 15; idx += 1) {
       if (!used.has(idx)) return idx;
     }
@@ -159,10 +179,10 @@ function syncRouteItemsDisabled() {
   const disabled = locked || busy !== null;
   addRouteButton.disabled = disabled || routeItems.length >= 32;
   for (const el of routeItemsList.querySelectorAll('input, select')) {
-    el.disabled = disabled;
+    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) el.disabled = disabled;
   }
   for (const btn of routeItemsList.querySelectorAll('.route-remove-button')) {
-    btn.disabled = disabled || routeItems.length <= 1;
+    if (btn instanceof HTMLButtonElement) btn.disabled = disabled || routeItems.length <= 1;
   }
 }
 
@@ -225,6 +245,7 @@ function renderRouteItems() {
     const valId = `route-val-${item.id}`;
     valLabel.htmlFor = valId;
     valLabel.textContent = '路由值';
+    /** @type {HTMLInputElement|HTMLSelectElement} */
     let valControl;
     if (item.type === 'bool') {
       valControl = document.createElement('select');
@@ -299,6 +320,12 @@ function renderRouteItems() {
   });
 }
 
+/**
+ * @param {string} type
+ * @param {number|string} rawIndex
+ * @param {string|boolean} rawValue
+ * @param {string|boolean} boolValue
+ */
 function parseWritePayloadFromValues(type, rawIndex, rawValue, boolValue) {
   const meta = ioMetaForType(type);
   if (!/^\d+$/.test(String(rawIndex).trim())) {
@@ -328,6 +355,7 @@ function parseWritePayloadFromValues(type, rawIndex, rawValue, boolValue) {
   return { item: { type: 'float', index, value: Number(text) } };
 }
 
+/** @param {string} message */
 function showManualWriteMessage(message, state = '') {
   const field = element('manual-write-message');
   field.textContent = message;
@@ -385,11 +413,13 @@ function connectionDraft() {
   };
 }
 
+/** @param {Record<string,HTMLInputElement>} fields @returns {Record<string,number|null>} */
 function bitDraft(fields) {
   return Object.fromEntries(Object.entries(fields).map(([key, input]) =>
     [key, input.value === '' ? null : input.valueAsNumber]));
 }
 
+/** @param {Record<string,unknown>} draft @param {Record<string,unknown>} selected */
 function sameSettings(draft, selected) {
   return Object.entries(draft).every(([key, value]) => selected?.[key] === value);
 }
@@ -410,9 +440,9 @@ function updateControls() {
   const connected = config?.session_connected === true;
   const settingsChanged = isRobotSettingsChanged();
   const locked = Boolean(staleConnectionMessage || unknownOutcome);
-  const available = connected && feedbackCurrent && config.exclusive_control_word === true &&
+  const available = connected && feedbackCurrent && config?.exclusive_control_word === true &&
     config.start_allowed === true && !settingsChanged && !locked;
-  const canEdit = config?.can_reconfigure ?? !(configured && config.blocked_reason);
+  const canEdit = config?.can_reconfigure ?? !(configured && config?.blocked_reason);
   const editingTcp = canConfigure && !connected && busy === null && canEdit && !locked;
   const editingSettings = canConfigure && busy === null && canEdit && !locked;
 
@@ -458,9 +488,10 @@ function updateControls() {
     !staleConnectionMessage && !busy && !document.hidden && autoRefresh.checked);
 }
 
+/** @param {boolean} enabled */
 function schedulePoll(enabled) {
   if (!enabled) {
-    clearTimeout(pollTimer);
+    if (pollTimer !== null) clearTimeout(pollTimer);
     pollTimer = null;
   } else if (pollTimer === null && pollRequest === null) {
     pollTimer = setTimeout(() => {
@@ -474,18 +505,21 @@ function schedulePoll(enabled) {
   }
 }
 
+/** @param {string} message */
 function showBlockedReason(message) {
   const reason = element('blocked-reason');
   reason.textContent = message;
   reason.hidden = !message;
 }
 
+/** @param {string} message */
 function showRouteError(message) {
   const error = element('route-error');
   error.textContent = message;
   error.hidden = !message;
 }
 
+/** @param {string} message */
 function showConnectionMessage(message, state = '') {
   const field = element('connection-message');
   field.textContent = message;
@@ -493,6 +527,7 @@ function showConnectionMessage(message, state = '') {
   field.hidden = !message;
 }
 
+/** @param {string} message */
 function showSettingsMessage(message, state = '') {
   const field = element('settings-message');
   field.textContent = message;
@@ -508,6 +543,7 @@ function showRouteRegisterPreview() {
     : '请输入 2–15 范围内的路由变量编号。';
 }
 
+/** @type {Record<string,string>} */
 const inputLabels = { clear_error: '清错', motor_on: '电机使能', validate: '确认方案',
   allow_move: '允许运动', start: '启动' };
 
@@ -515,7 +551,7 @@ function showControlPreview() {
   const preview = element('control-inputs-preview');
   const groups = new Map();
   for (const [name, bit] of Object.entries(bitDraft(ioFields.inputs))) {
-    if (!Number.isInteger(bit) || bit < 0 || bit > 255) continue;
+    if (bit === null || !Number.isInteger(bit) || bit < 0 || bit > 255) continue;
     const address = 4 + Math.floor(bit / 16);
     if (!groups.has(address)) groups.set(address, []);
     groups.get(address).push(`${inputLabels[name]} bit ${bit % 16}`);
@@ -525,16 +561,18 @@ function showControlPreview() {
   preview.textContent = lines.length ? `FC10 整字写入 ${lines.join('、')}。` : '请填写控制输入位号。';
 }
 
+/** @param {ArmFeedback|null|undefined} status @param {number|null} [sampledAt] */
 function showStatus(status, sampledAt) {
-  lastFeedback = status;
+  lastFeedback = status ?? null;
   feedbackCurrent = Boolean(status);
-  const received = Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
+  const received = typeof sampledAt === 'number' && Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
   lastFeedbackTime = status ? received.toLocaleTimeString('zh-CN', {hour12: false}) : '';
   renderFeedback();
   statusMessage.dataset.state = status ? 'current' : 'unknown';
   if (status) statusMessage.textContent = `读取于 ${lastFeedbackTime}`;
 }
 
+/** @param {string} reason */
 function markFeedbackUnknown(reason) {
   feedbackCurrent = false;
   confirmation.checked = false;
@@ -548,41 +586,44 @@ function renderFeedback() {
   const status = lastFeedback;
   const historical = status !== null && !feedbackCurrent;
   for (const [name, values] of Object.entries(statusFields)) {
-    const value = status?.[name];
+    const value = status?.[/** @type {keyof typeof statusFields} */ (name)];
     const [label, state] = typeof value === 'boolean' ? values[value ? 0 : 1] : ['未知', 'unknown'];
     const field = element(`status-${name}`);
     field.textContent = historical ? `上次${label}` : label;
     field.dataset.state = historical ? 'stale' : state;
     const bit = config?.outputs?.[name];
-    if (typeof value === 'boolean' && Number.isInteger(bit)) {
+    if (typeof value === 'boolean' && typeof bit === 'number' && Number.isInteger(bit)) {
       const address = 202 + Math.floor(bit / 16);
-      const word = status.registers?.[address];
+      const word = status?.registers?.[address];
       const source = document.createElement('small');
       source.className = 'signal-source';
       source.textContent = `BitOut${bit} · HR[${address}] bit ${bit % 16}`;
-      if (Number.isInteger(word)) source.textContent += ` = ${(word >>> (bit % 16)) & 1}`;
+      if (word !== undefined && Number.isInteger(word)) source.textContent += ` = ${(word >>> (bit % 16)) & 1}`;
       field.append(source);
     }
   }
 
   const planField = element('status-plan_id');
-  planField.textContent = Number.isInteger(status?.plan_id)
+  planField.textContent = status && Number.isInteger(status.plan_id)
     ? `${historical ? '上次 ' : ''}${status.plan_id}` : (status ? '未读取' : '未知');
   planField.dataset.state = historical ? 'stale' : (status ? 'neutral' : 'unknown');
 
   const words = Object.entries(status?.registers ?? {});
   element('register-details').hidden = words.length === 0;
-  element('register-details').querySelector('summary').textContent = historical
+  const summary = element('register-details').querySelector('summary');
+  if (summary) summary.textContent = historical
     ? `上次成功读取的原始反馈 · ${lastFeedbackTime}` : '本次读取的原始反馈';
   element('register-values').textContent = words.map(([address, word]) =>
     `FC03 · HR[${address}]  ${hexWord(word)}`).join('\n');
 
 }
 
+/** @param {number} word */
 function hexWord(word) {
   return `0x${word.toString(16).toUpperCase().padStart(4, '0')}`;
 }
 
+/** @param {RegisterWrite[]} [writes] */
 function showRegisterWrites(writes) {
   const body = element('register-write-rows');
   body.replaceChildren();
@@ -611,6 +652,12 @@ function showRegisterWrites(writes) {
   }
 }
 
+/**
+ * @param {string} message
+ * @param {string} outcome
+ * @param {Step[]} [steps]
+ * @param {RegisterWrite[]} [registerWrites]
+ */
 function showResult(message, outcome, steps = [], registerWrites) {
   showRegisterWrites(registerWrites);
   const result = element('result-message');
@@ -633,6 +680,12 @@ function showResult(message, outcome, steps = [], registerWrites) {
   list.hidden = steps.length === 0;
 }
 
+/**
+ * @template {string} Path
+ * @param {Path} path
+ * @param {RequestInit} [options]
+ * @returns {Promise<DeviceResponse<Path>>}
+ */
 async function requestJSON(path, options) {
   const response = await fetch(path, { cache: 'no-store', ...options });
   const payload = await response.json();
@@ -642,6 +695,7 @@ async function requestJSON(path, options) {
   return payload;
 }
 
+/** @param {string} message */
 function invalidateConnection(message, clearHistory = true) {
   showRegisterWrites();
   staleConnectionMessage = message;
@@ -651,7 +705,9 @@ function invalidateConnection(message, clearHistory = true) {
   showConnectionMessage(message, 'error');
 }
 
+/** @param {Reply} response */
 function matchesCurrentConnection(response) {
+  if (!config) return false;
   if (!Number.isInteger(response.connection_id) || response.connection_id === config.connection_id) {
     if (typeof response.session_connected === 'boolean') {
       config.session_connected = response.session_connected;
@@ -666,6 +722,7 @@ function matchesCurrentConnection(response) {
   return false;
 }
 
+/** @param {RobotConfig} nextConfig */
 function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
   if (nextConfig.supports_register_io !== true) {
     throw new Error('当前端口运行的是旧版工作台服务。请打开新版保持寄存器工作台的网址。');
@@ -697,7 +754,7 @@ function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
     ? (config.start_allowed ? '启动操作将向当前机器人发送请求。' : '当前仅提供状态读取。')
     : '连接机器人后，可填写路由值并启动。';
   element('endpoint').textContent = config.endpoint || '—';
-  element('plan-id').textContent = connected ? config.plan_id : '—';
+  element('plan-id').textContent = connected ? String(config.plan_id) : '—';
   element('route-address').textContent = connected && Number.isInteger(config.route_address)
     ? `${config.route_address}–${config.route_address + 1}`
     : '—';
@@ -713,11 +770,11 @@ function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
   element('settings-card').hidden = !canConfigure;
 
   if (canConfigure) {
-    for (const [key, input] of Object.entries(connectionFields)) input.value = config[key];
+    for (const [key, input] of Object.entries(connectionFields)) input.value = String(config[key]);
     exclusiveWord.checked = config.exclusive_control_word === true;
     showRouteRegisterPreview();
     for (const [direction, fields] of Object.entries(ioFields)) {
-      for (const [key, input] of Object.entries(fields)) input.value = config[direction][key] ?? '';
+      for (const [key, input] of Object.entries(fields)) input.value = String(config[direction === 'inputs' ? 'inputs' : 'outputs'][key] ?? '');
     }
     showControlPreview();
   }
@@ -725,7 +782,9 @@ function applyConfig(nextConfig, { preserveFeedback = false } = {}) {
   updateControls();
 }
 
+/** @param {ReturnType<typeof connectionDraft>} data */
 async function submitConnection(data) {
+  if (!config) return;
   busy = 'connect';
   confirmation.checked = false;
   showSettingsMessage('');
@@ -763,11 +822,12 @@ async function submitConnection(data) {
   }
 }
 
+/** @param {typeof showInvalidSetting} showError */
 function validateRobotSettings(showError) {
   const invalidNumber = settingsNumbers.find((key) => !connectionFields[key].validity.valid);
   if (invalidNumber) {
     const input = connectionFields[invalidNumber];
-    const label = input.labels[0].textContent;
+    const label = input.labels?.[0]?.textContent || input.id;
     showError(input, `${label}必须是 ${input.min}–${input.max} 范围内的整数。`);
     return false;
   }
@@ -792,6 +852,7 @@ function validateRobotSettings(showError) {
   return true;
 }
 
+/** @param {Event} event */
 function connectRobot(event) {
   event.preventDefault();
   if (connectButton.disabled || busy !== null) return;
@@ -811,7 +872,9 @@ function connectRobot(event) {
   void submitConnection(draft);
 }
 
+/** @param {ReturnType<typeof settingsDraft>} data */
 async function submitSettings(data) {
+  if (!config) return;
   busy = 'settings';
   confirmation.checked = false;
   showSettingsMessage('正在应用运行参数…');
@@ -846,6 +909,7 @@ async function submitSettings(data) {
   }
 }
 
+/** @param {Event} [event] */
 function saveRobotSettings(event) {
   if (event) event.preventDefault();
   if (!config?.session_connected || busy !== null || !isRobotSettingsChanged()) return;
@@ -853,6 +917,7 @@ function saveRobotSettings(event) {
   void submitSettings(settingsDraft());
 }
 
+/** @param {HTMLInputElement} input @param {string} message @param {'io-options'} [disclosure] */
 function showInvalidSetting(input, message, disclosure) {
   if (disclosure) element(disclosure).open = true;
   showConnectionMessage(message, 'error');
@@ -860,6 +925,7 @@ function showInvalidSetting(input, message, disclosure) {
   input.focus();
 }
 
+/** @param {HTMLInputElement} input @param {string} message @param {'io-options'} [disclosure] */
 function showInvalidSettingsField(input, message, disclosure) {
   if (disclosure) element(disclosure).open = true;
   showSettingsMessage(message, 'error');
@@ -868,6 +934,7 @@ function showInvalidSettingsField(input, message, disclosure) {
 }
 
 async function refreshStatus() {
+  if (!config) return;
   if (refreshButton.disabled) return;
   busy = 'status';
   statusMessage.textContent = config.session_connected
@@ -886,8 +953,11 @@ async function refreshStatus() {
   }
 }
 
+/** @param {boolean} automatic */
 async function readStatus(automatic) {
+  if (!config) return;
   const id = config.connection_id;
+  /** @type {`/api/status${string}`} */
   const path = automatic
     ? `/api/status?poll=1&include_plan_id=1&connection_id=${id}`
     : '/api/status';
@@ -902,7 +972,7 @@ async function readStatus(automatic) {
 
     showStatus(response.status, response.sampled_at);
   } catch (error) {
-    markFeedbackUnknown(`工作台未能取得刷新结果。 ${error.message}`);
+    markFeedbackUnknown(`工作台未能取得刷新结果。 ${(error instanceof Error ? error.message : String(error))}`);
   }
 }
 
@@ -913,7 +983,7 @@ async function disconnectRobot() {
 
   try {
     await pollRequest;
-    if (staleConnectionMessage || !config.session_connected) return;
+    if (staleConnectionMessage || !config?.session_connected) return;
     const response = await requestJSON('/api/disconnect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -935,6 +1005,7 @@ async function disconnectRobot() {
   }
 }
 
+/** @param {Event} event */
 async function startRobot(event) {
   event.preventDefault();
   if (startButton.disabled || busy !== null) return;
@@ -943,7 +1014,7 @@ async function startRobot(event) {
   for (let idx = 0; idx < routeItems.length; idx += 1) {
     const item = routeItems[idx];
     const parsed = parseWritePayloadFromValues(item.type, item.index, item.value, item.value);
-    if (parsed.error) {
+    if (!parsed.item) {
       showRouteError(`第 ${idx + 1} 条路由值无效：${parsed.error}`);
       return;
     }
@@ -957,7 +1028,7 @@ async function startRobot(event) {
 
   try {
     await pollRequest;
-    if (staleConnectionMessage || !config.session_connected || !feedbackCurrent || !confirmation.checked) {
+    if (staleConnectionMessage || !config?.session_connected || !feedbackCurrent || !confirmation.checked) {
       showResult('当前反馈未确认，未发送启动请求。', 'rejected');
       return;
     }
@@ -998,6 +1069,7 @@ async function startRobot(event) {
   }
 }
 
+/** @param {Event} event */
 async function submitManualWrite(event) {
   event.preventDefault();
   if (manualWriteButton.disabled || busy !== null) return;
@@ -1009,7 +1081,7 @@ async function submitManualWrite(event) {
     manualWriteValue.value,
     manualWriteBool.value === 'true',
   );
-  if (parsed.error) {
+  if (!parsed.item) {
     showManualWriteMessage(parsed.error, 'error');
     return;
   }
@@ -1020,7 +1092,7 @@ async function submitManualWrite(event) {
 
   try {
     await pollRequest;
-    if (staleConnectionMessage || !config.session_connected) {
+    if (staleConnectionMessage || !config?.session_connected) {
       showManualWriteMessage('连接未就绪，未发送写入请求。', 'error');
       return;
     }
@@ -1060,13 +1132,13 @@ async function submitManualWrite(event) {
       return;
     }
 
-    const writeInfo = response.write ?? {};
-    const wordsText = writeInfo.function === 'FC05'
+    const writeInfo = response.write;
+    const wordsText = writeInfo?.function === 'FC05'
       ? (writeInfo.value ? '0xFF00' : '0x0000')
-      : (Array.isArray(writeInfo.words) ? writeInfo.words.map(hexWord).join(' ') : '—');
+      : (Array.isArray(writeInfo?.words) ? writeInfo.words.map(hexWord).join(' ') : '—');
     manualWriteHistory.unshift({
       time: nowText,
-      function: writeInfo.function || (type === 'bool' ? 'FC05' : 'FC10'),
+      function: writeInfo?.function || (type === 'bool' ? 'FC05' : 'FC10'),
       addrText,
       valueText,
       wordsText,
@@ -1080,7 +1152,7 @@ async function submitManualWrite(event) {
       showStatus(response.status, response.sampled_at);
     }
   } catch (error) {
-    showManualWriteMessage(`未收到写入响应：${error.message}`, 'error');
+    showManualWriteMessage(`未收到写入响应：${(error instanceof Error ? error.message : String(error))}`, 'error');
   } finally {
     busy = null;
     updateControls();
@@ -1095,7 +1167,7 @@ async function initialize() {
     element('mode-tag').dataset.mode = 'error';
     element('mode-text').textContent = '配置不可用';
     element('mode-description').textContent = '请确认本地服务已运行，再重新打开页面。';
-    showBlockedReason(error.message || '无法读取启动配置。');
+    showBlockedReason((error instanceof Error ? error.message : String(error)) || '无法读取启动配置。');
   }
 }
 
@@ -1175,6 +1247,7 @@ const tabAgv = element('tab-agv');
 const panelRobot = element('panel-robot');
 const panelAgv = element('panel-agv');
 
+/** @param {'robot'|'agv'} tab */
 function setActiveTab(tab) {
   activeTab = tab === 'agv' ? 'agv' : 'robot';
   tabRobot.setAttribute('aria-selected', String(activeTab === 'robot'));
@@ -1201,7 +1274,8 @@ const agvAngleInput = element('agv-angle');
 const agvMethodSelect = element('agv-method');
 const agvConfirmed = element('agv-confirmed');
 const agvNavButton = element('agv-nav-button');
-const agvControlButtons = Array.from(document.querySelectorAll('[data-agv-action]'));
+const agvControlButtons = Array.from(document.querySelectorAll('[data-agv-action]'))
+  .filter((button) => button instanceof HTMLButtonElement);
 
 const agvConnectionFields = {
   host: element('agv-ip'),
@@ -1215,6 +1289,7 @@ const agvConnectionFields = {
   recv_timeout_ms: element('agv-recv-timeout'),
 };
 const agvStationsInput = element('agv-stations');
+/** @type {(keyof typeof agvConnectionFields)[]} */
 const agvPortAndTimeoutKeys = [
   'status_port',
   'control_port',
@@ -1227,16 +1302,23 @@ const agvPortAndTimeoutKeys = [
 ];
 const agvTcpInputs = Object.values(agvConnectionFields);
 
+/** @type {AgvConfig|null} */
 let agvConfig = null;
+/** @type {string|null} */
 let agvBusy = null;
 let agvStaleMessage = '';
+/** @type {AgvFeedback|null} */
 let agvLastFeedback = null;
 let agvLastFeedbackTime = '';
 let agvFeedbackCurrent = false;
+/** @type {number|null} */
 let agvPollTimer = null;
+/** @type {Promise<void>|null} */
 let agvPollRequest = null;
+/** @type {string[]} */
 let agvRecentStations = [];
 
+/** @param {string} raw */
 function parseStationText(raw) {
   return raw
     .split(/[\s,，;；]+/)
@@ -1244,6 +1326,7 @@ function parseStationText(raw) {
     .filter(Boolean);
 }
 
+/** @param {string[]} list */
 function uniqueStations(list) {
   const seen = new Set();
   const out = [];
@@ -1275,6 +1358,7 @@ function agvConnectionDraft() {
   };
 }
 
+/** @param {string[]} a @param {string[]} b */
 function sameStringArray(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
@@ -1284,12 +1368,14 @@ function isAgvStationsChanged() {
   return !sameStringArray(agvStationsDraft(), agvConfig.stations ?? []);
 }
 
+/** @param {string} message */
 function showAgvBlockedReason(message) {
   const field = element('agv-blocked-reason');
   field.textContent = message;
   field.hidden = !message;
 }
 
+/** @param {string} message */
 function showAgvConnectionMessage(message, state = '') {
   const field = element('agv-connection-message');
   field.textContent = message;
@@ -1297,6 +1383,7 @@ function showAgvConnectionMessage(message, state = '') {
   field.hidden = !message;
 }
 
+/** @param {string} message */
 function showAgvSettingsMessage(message, state = '') {
   const field = element('agv-settings-message');
   field.textContent = message;
@@ -1304,6 +1391,7 @@ function showAgvSettingsMessage(message, state = '') {
   field.hidden = !message;
 }
 
+/** @param {string} message */
 function showAgvTargetError(message) {
   const field = element('agv-target-error');
   field.textContent = message;
@@ -1407,9 +1495,10 @@ function updateAgvControls() {
   );
 }
 
+/** @param {boolean} enabled */
 function scheduleAgvPoll(enabled) {
   if (!enabled) {
-    clearTimeout(agvPollTimer);
+    if (agvPollTimer !== null) clearTimeout(agvPollTimer);
     agvPollTimer = null;
   } else if (agvPollTimer === null && agvPollRequest === null) {
     agvPollTimer = setTimeout(() => {
@@ -1423,6 +1512,7 @@ function scheduleAgvPoll(enabled) {
   }
 }
 
+/** @param {string} id @param {string} mainText @param {string} state */
 function setAgvMetric(id, mainText, state, detailText = '') {
   const field = element(id);
   field.textContent = mainText;
@@ -1462,7 +1552,7 @@ function renderAgvFeedback() {
   }
 
   const battery = status.battery ?? {};
-  const pct = Number.isFinite(battery.battery_percent) ? battery.battery_percent : 0;
+  const pct = battery.battery_percent !== undefined && Number.isFinite(battery.battery_percent) ? battery.battery_percent : 0;
   const chargeText = battery.charging
     ? (battery.auto_charge ? '自动充电中' : (battery.manual_charge ? '手动充电中' : '充电中'))
     : '未充电';
@@ -1475,7 +1565,7 @@ function renderAgvFeedback() {
   );
 
   const pose = status.pose ?? {};
-  const confPct = Number.isFinite(pose.confidence) ? `${(pose.confidence * 100).toFixed(1)}%` : '—';
+  const confPct = pose.confidence !== undefined && Number.isFinite(pose.confidence) ? `${(pose.confidence * 100).toFixed(1)}%` : '—';
   setAgvMetric(
     'agv-status-pose',
     `${prefix}(${Number(pose.x ?? 0).toFixed(3)}, ${Number(pose.y ?? 0).toFixed(3)}) m`,
@@ -1563,16 +1653,18 @@ function renderAgvFeedback() {
   element('agv-current-station').textContent = pose.current_station || '—';
 
   element('agv-raw-details').hidden = false;
-  element('agv-raw-details').querySelector('summary').textContent = historical
+  const summary = element('agv-raw-details').querySelector('summary');
+  if (summary) summary.textContent = historical
     ? `上次成功读取的原始状态（JSON） · ${agvLastFeedbackTime}`
     : '本次读取的原始状态（JSON）';
   element('agv-raw-json').textContent = JSON.stringify(status, null, 2);
 }
 
+/** @param {AgvFeedback|null|undefined} status @param {number|null} [sampledAt] */
 function showAgvStatus(status, sampledAt) {
-  agvLastFeedback = status;
+  agvLastFeedback = status ?? null;
   agvFeedbackCurrent = Boolean(status);
-  const received = Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
+  const received = typeof sampledAt === 'number' && Number.isFinite(sampledAt) ? new Date(sampledAt * 1000) : new Date();
   agvLastFeedbackTime = status ? received.toLocaleTimeString('zh-CN', { hour12: false }) : '';
   renderAgvFeedback();
   agvStatusMessage.dataset.state = status ? 'current' : 'unknown';
@@ -1580,6 +1672,7 @@ function showAgvStatus(status, sampledAt) {
   renderAgvStationChips();
 }
 
+/** @param {string} reason */
 function markAgvFeedbackUnknown(reason) {
   agvFeedbackCurrent = false;
   agvConfirmed.checked = false;
@@ -1589,6 +1682,7 @@ function markAgvFeedbackUnknown(reason) {
   agvStatusMessage.textContent = `当前 AGV 状态未知。 ${reason} ${last}`;
 }
 
+/** @param {string} message @param {string} state @param {Navigation|null} [meta] */
 function showAgvResult(message, state, meta = null) {
   const field = element('agv-result-message');
   field.dataset.state = state;
@@ -1600,6 +1694,7 @@ function showAgvResult(message, state, meta = null) {
     list.hidden = true;
     return;
   }
+  /** @type {[string, string, boolean][]} */
   const rows = [
     ['导航模式', meta.api_label || '—', false],
     ['执行路径', `${meta.source_id || '—'} → ${(meta.target_ids || []).join(' → ')}`, false],
@@ -1621,6 +1716,7 @@ function showAgvResult(message, state, meta = null) {
   list.hidden = false;
 }
 
+/** @param {string} message */
 function invalidateAgvConnection(message, clearHistory = true) {
   agvStaleMessage = message;
   if (clearHistory) showAgvStatus(null);
@@ -1628,7 +1724,9 @@ function invalidateAgvConnection(message, clearHistory = true) {
   showAgvConnectionMessage(message, 'error');
 }
 
+/** @param {Reply} response */
 function matchesCurrentAgvConnection(response) {
+  if (!agvConfig) return false;
   if (!Number.isInteger(response.connection_id) || response.connection_id === agvConfig.connection_id) {
     if (typeof response.session_connected === 'boolean') {
       agvConfig.session_connected = response.session_connected;
@@ -1642,6 +1740,7 @@ function matchesCurrentAgvConnection(response) {
   return false;
 }
 
+/** @param {AgvConfig} nextConfig */
 function applyAgvConfig(nextConfig, { preserveFeedback = false } = {}) {
   if (!['disconnected', 'agv'].includes(nextConfig.mode) || !Number.isInteger(nextConfig.connection_id)) {
     throw new Error('AGV 运行配置无效。');
@@ -1668,7 +1767,7 @@ function applyAgvConfig(nextConfig, { preserveFeedback = false } = {}) {
   if (canConfigure) {
     agvConnectionFields.host.value = agvConfig.host || '';
     for (const key of agvPortAndTimeoutKeys) {
-      agvConnectionFields[key].value = agvConfig[key];
+      agvConnectionFields[key].value = String(agvConfig[key]);
     }
     agvStationsInput.value = Array.isArray(agvConfig.stations)
       ? agvConfig.stations.join(', ')
@@ -1678,7 +1777,9 @@ function applyAgvConfig(nextConfig, { preserveFeedback = false } = {}) {
   updateAgvControls();
 }
 
+/** @param {ReturnType<typeof agvConnectionDraft>} data */
 async function submitAgvConnection(data) {
+  if (!agvConfig) return;
   agvBusy = 'connect';
   agvConfirmed.checked = false;
   showAgvSettingsMessage('');
@@ -1715,6 +1816,7 @@ async function submitAgvConnection(data) {
   }
 }
 
+/** @param {Event} [event] */
 async function saveAgvStations(event) {
   if (event) event.preventDefault();
   if (!agvConfig?.session_connected || agvBusy !== null || !isAgvStationsChanged()) return;
@@ -1749,6 +1851,7 @@ async function saveAgvStations(event) {
   }
 }
 
+/** @param {Event} event */
 function connectAgv(event) {
   event.preventDefault();
   if (agvConnectButton.disabled || agvBusy !== null) return;
@@ -1762,7 +1865,7 @@ function connectAgv(event) {
   for (const key of agvPortAndTimeoutKeys) {
     const input = agvConnectionFields[key];
     if (!input.validity.valid) {
-      const label = input.labels[0].textContent;
+      const label = input.labels?.[0]?.textContent || input.id;
       showAgvInvalidSetting(input, `${label}必须是 ${input.min}–${input.max} 范围内的整数。`, 'agv-connection-options');
       return;
     }
@@ -1770,6 +1873,7 @@ function connectAgv(event) {
   void submitAgvConnection(draft);
 }
 
+/** @param {HTMLInputElement} input @param {string} message @param {'agv-connection-options'} [disclosure] */
 function showAgvInvalidSetting(input, message, disclosure) {
   if (disclosure) element(disclosure).open = true;
   showAgvConnectionMessage(message, 'error');
@@ -1778,6 +1882,7 @@ function showAgvInvalidSetting(input, message, disclosure) {
 }
 
 async function refreshAgvStatus() {
+  if (!agvConfig) return;
   if (agvRefreshButton.disabled) return;
   agvBusy = 'status';
   agvStatusMessage.textContent = agvConfig.session_connected
@@ -1796,8 +1901,11 @@ async function refreshAgvStatus() {
   }
 }
 
+/** @param {boolean} automatic */
 async function readAgvStatus(automatic) {
+  if (!agvConfig) return;
   const id = agvConfig.connection_id;
+  /** @type {`/api/agv/status${string}`} */
   const path = automatic
     ? `/api/agv/status?poll=1&connection_id=${id}`
     : '/api/agv/status';
@@ -1811,7 +1919,7 @@ async function readAgvStatus(automatic) {
     }
     showAgvStatus(response.status, response.sampled_at);
   } catch (error) {
-    markAgvFeedbackUnknown(`工作台未能取得 AGV 刷新结果。 ${error.message}`);
+    markAgvFeedbackUnknown(`工作台未能取得 AGV 刷新结果。 ${(error instanceof Error ? error.message : String(error))}`);
   }
 }
 
@@ -1822,7 +1930,7 @@ async function disconnectAgv() {
 
   try {
     await agvPollRequest;
-    if (agvStaleMessage || !agvConfig.session_connected) return;
+    if (agvStaleMessage || !agvConfig?.session_connected) return;
     const response = await requestJSON('/api/agv/disconnect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1843,9 +1951,10 @@ async function disconnectAgv() {
   }
 }
 
+/** @param {Event} event */
 async function navigateAgv(event) {
   event.preventDefault();
-  if (agvNavButton.disabled || agvBusy !== null) return;
+  if (!agvConfig || agvNavButton.disabled || agvBusy !== null) return;
 
   const targetIds = parseStationText(agvTargetInput.value);
   if (targetIds.length === 0) {
@@ -1859,6 +1968,8 @@ async function navigateAgv(event) {
     return;
   }
 
+  /** @type {{connection_id:number, confirmed:boolean, target_ids:string[],
+   * source_id?:string, max_speed?:number, angle?:number, method?:string}} */
   const payload = {
     connection_id: agvConfig.connection_id,
     confirmed: agvConfirmed.checked,
@@ -1928,14 +2039,15 @@ async function navigateAgv(event) {
   }
 }
 
+/** @param {string|undefined} action */
 async function sendAgvControl(action) {
-  if (agvBusy !== null || !agvConfig?.session_connected) return;
+  if (!action || agvBusy !== null || !agvConfig?.session_connected) return;
   agvBusy = 'control';
   updateAgvControls();
 
   try {
     await agvPollRequest;
-    if (agvStaleMessage || !agvConfig.session_connected) return;
+    if (agvStaleMessage || !agvConfig?.session_connected) return;
     const response = await requestJSON('/api/agv/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1971,7 +2083,7 @@ async function initializeAgv() {
   } catch (error) {
     element('agv-mode-tag').dataset.mode = 'error';
     element('agv-mode-text').textContent = '配置不可用';
-    showAgvBlockedReason(error.message || '无法读取 AGV 配置。');
+    showAgvBlockedReason((error instanceof Error ? error.message : String(error)) || '无法读取 AGV 配置。');
   }
 }
 

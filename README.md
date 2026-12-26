@@ -516,8 +516,12 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 
 ## 本机验证
 
+从源码目录运行以下检查。Node.js、npm 和类型声明只用于开发，现场运行与工作台升级不依赖它们。
+
 ```bash
 uv run --locked --with ty==1.5.0 ty check --error-on-warning
+npm ci --ignore-scripts
+npm run typecheck
 uv run --locked python -m unittest discover -s tests -v
 ```
 

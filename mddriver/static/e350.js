@@ -1,18 +1,54 @@
 // MDDriver task page. The E350 is a Modbus TCP peer. Only the owner of an
 // accepted action renews its lease. Neither polling nor reconnect replays it.
-const $ = (id) => document.getElementById('e350-' + id);
-const set = (id, value) => { $(id).textContent = value ?? '—'; };
+/** @import {ToolControl} from "../../types/controls" */
+/** @import {Catalog, Command, Confirmation, ConnectionBody, Control, Entry, Field, Group, MotionBody,
+ * Pickup, Sample, Settings, Snapshot, Targets, ToolApi, ToolPath, ToolResponse} from "../../types/e350" */
+/** @template {string} Id @param {Id} id */
+function $(id) {
+  const node = document.getElementById('e350-' + id);
+  if (!node) throw new Error(`页面缺少控件 ${id}`);
+  return /** @type {ToolControl<Id>} */ (node);
+}
+// These controls exist only on the manual page.
+/** @type {HTMLButtonElement|null} */
+const debugMode = document.querySelector('button#e350-debug-mode');
+/** @type {HTMLButtonElement|null} */
+const pauseButton = document.querySelector('button#e350-pause');
+const queueNote = document.querySelector('p#e350-queue-note');
+/** @type {HTMLAnchorElement|null} */
+const returnLink = document.querySelector('a#e350-return-workbench');
+/** @param {string} id @param {string|number|null} [value] */
+const set = (id, value) => { $(id).textContent = String(value ?? '—'); };
+/** @param {number} value */
 const nm = (value) => (value / 1000).toFixed(3);
+/** @param {number|null|undefined} v */
 const hex = (v) => v == null ? null : '0x' + v.toString(16).toUpperCase().padStart(4, '0');
-let info, state, owner, loaded, confirmation, timer, lastMetrics = 0;
+/** @type {Settings|undefined} */
+let info;
+/** @type {Control|null} */
+let state = null;
+/** @type {number|null} */
+let owner = null;
+/** @type {number|null} */
+let loaded = null;
+/** @type {Confirmation|undefined} */
+let confirmation;
+/** @type {number|undefined} */
+let timer;
+let lastMetrics = 0;
 let busy = false, generation = 0, fresh = false;
+/** @type {{action?:string, trace?:string|null}|null} */
 let recovery = null;
 const motion = ['tighten', 'loosen', 'free', 'pickup', 'switch', 'switch_io'];
 const writes = [...motion, 'configure', 'reset', 'factory'];
-const timing = ['connect_ms', 'response_ms', 'idle_ms', 'poll_ms'];
-let mode, slot = 0;
+const timing = /** @type {const} */ (['connect_ms', 'response_ms', 'idle_ms', 'poll_ms']);
+const endpointKeys = /** @type {const} */ (['host', 'port', 'unit']);
+/** @type {number|undefined} */
+let mode;
+let slot = 0;
 const task = () => mode === 0 ? Number($('task').value) : slot;
 for (let i = 0; i < 16; i++) $('task').add(new Option(String(i), String(i)));
+/** @param {number|undefined} value @param {number} [aux] */
 function showMode(value, aux) {
   const previous = task(), old = mode;
   mode = value;
@@ -21,18 +57,20 @@ function showMode(value, aux) {
   $('direct').hidden = $('direct-note').hidden = mode !== 1;
   $('cycle').hidden = $('free-label').hidden = $('auto-save').hidden = mode !== 1;
   $('auto').hidden = mode !== 1 && !info?.handshake.enabled && !info?.handshake.manual_debug && info?.handshake.phase !== 'fault';
-  set('mode', ['I/O 控制','通信控制 · RS485/232'][mode] ?? '控制方式待核对');
+  set('mode', ['I/O 控制','通信控制 · RS485/232'][mode ?? -1] ?? '控制方式待核对');
   if (old !== mode || previous !== task()) invalidate('控制方式或参数已变化，请重新读取。');
 }
 function targets() {
   return {torque:Math.round(Number($('target').value)*1000),
     angle:Math.round(Number($('target-angle').value)*10), speed:Number($('speed').value)};
 }
+/** @param {Targets} body */
 const describe = body => nm(body.torque) + ' N·m · ' + body.angle/10 + '° · ' + body.speed + ' rpm';
 function entrySettings() {
   return {speed:Number($('entry-speed').value), angle:Math.round(Number($('entry-angle').value)*10),
     limit:Math.round(Number($('entry-limit').value)*1000)};
 }
+/** @param {Targets} body @param {Entry} entry */
 function validEntry(body, entry) {
   if (entry.speed <= body.speed && entry.limit <= body.torque && entry.angle < body.angle) return true;
   report('入牙速度和扭矩上限不得超过旋入速度和目标扭矩，入牙角度应小于目标角度。');
@@ -40,11 +78,11 @@ function validEntry(body, entry) {
 }
 function compareTargets() {
   const values = targets();
-  const valid = state?.ready && state.current && state.task === task() && mode === 1;
-  const different = valid && ['torque','angle','speed'].some(key => state[key] !== values[key]);
+  const current = state?.ready && state.current && state.task === task() && mode === 1 ? state : null;
+  const different = current && (current.torque !== values.torque || current.angle !== values.angle || current.speed !== values.speed);
   $('compare').dataset.changed = String(Boolean(different));
-  set('compare', different ? '驱动器 ' + describe(state) + ' → 待下发 ' + describe(values) :
-    valid ? '基本目标与驱动器读回一致' : '点击“读取驱动器”核对当前工艺。');
+  set('compare', different ? '驱动器 ' + describe(current) + ' → 待下发 ' + describe(values) :
+    current ? '基本目标与驱动器读回一致' : '点击“读取驱动器”核对当前工艺。');
   $('entry-fields').hidden = !$('entry-on').checked;
   set('entry-note', $('entry-on').checked ? '写入第一步并保留在当前槽位。此段角度扭力免检，须核对扭矩上限。' :
     '沿用驱动器第一步，角度为 0° 时跳过入牙。');
@@ -59,18 +97,41 @@ function validatePickup() {
   input.setCustomValidity(input.value !== '' && Number(input.value) === 0 ? '认帽转速不能为零' : '');
   return $('pickup-settings').reportValidity();
 }
+/** @param {Pickup} p */
 const pickupSummary = p => '取钉认帽 · ' + (p.speed < 0 ? '反转 ' : '正转 ') + Math.abs(p.speed) +
   ' rpm · 限制 ' + nm(p.limit) + ' N·m · 最长 ' + p.duration_ms + ' ms。将修改当前自由运行参数。';
+/** @param {number} speed @param {Entry} [entry] */
 function speedSummary(speed, entry) {
-  return [['第一步',state.first_speed],['第二步',state.speed],['第三步',state.third_speed]]
-    .map(([label,old],index) => {
+  if (!state?.ready) return '';
+  /** @type {[string,number][]} */
+  const speeds = [['第一步',state.first_speed],['第二步',state.speed],['第三步',state.third_speed]];
+  return speeds.map(([label,old],index) => {
       const value = index === 0 && entry ? entry.speed : index === 1 ? speed : Math.min(speed,old);
       return label + ' ' + (value === old ? old : old + ' → ' + value) + ' rpm';
     }).join('，');
 }
-let catalog, group, snapshot, reading = false, readId = 0, edits = false;
-const buttons = action => $(action === 'reset' ? 'resetFault' : action);
+/** @type {Catalog|null} */
+let catalog = null;
+/** @type {Group|null} */
+let group = null;
+/** @type {Snapshot|null} */
+let snapshot = null;
+let reading = false, readId = 0, edits = false;
+/** @param {string} action */
+function buttons(action) {
+  const button = $(action === 'reset' ? 'resetFault' : action);
+  if (!(button instanceof HTMLButtonElement)) throw Error('未知的电批操作');
+  return button;
+}
 
+/**
+ * @template {ToolApi} P
+ * @param {P} path
+ * @param {object} [body]
+ * @param {number} [timeout]
+ * @param {string|null} [trace]
+ * @returns {Promise<ToolResponse<P>>}
+ */
 async function api(path, body, timeout = 2000, trace) {
   const signal = AbortSignal.timeout(timeout);
   let response, result;
@@ -82,15 +143,14 @@ async function api(path, body, timeout = 2000, trace) {
     });
     result = await response.json();
   } catch {
-    const error = Error(signal.aborted ? '网页等待服务响应超时' : '网页无法获取服务响应');
-    error.transport = true;
-    error.timeout = signal.aborted;
-    throw error;
+    throw Object.assign(Error(signal.aborted ? '网页等待服务响应超时' : '网页无法获取服务响应'),
+      {transport: true, timeout: signal.aborted});
   }
   if (!response.ok) throw Error(result.error || result.message || '请核对电批设置和当前状态');
   return result;
 }
 
+/** @param {string|undefined} action @param {string} stage @param {string|null} [trace] */
 function diagnostic(action, stage, trace) {
   if (!trace) return;
   // A browser marker is never a device command. It must not delay the action or its heartbeat.
@@ -101,6 +161,7 @@ function report(message = '') {
   $('error').hidden = !message;
   set('error', message);
 }
+/** @param {string} label */
 function badge(label, kind = '') {
   set('session', label);
   $('session').dataset.state = kind;
@@ -111,12 +172,13 @@ function showBounds() {
   for (const input of $('bounds').querySelectorAll('input')) input.disabled = !visible;
 }
 function resetSettings() {
+  if (!info) return;
   const { config, limits, defaults: {bounds} } = info;
-  for (const key of ['host', 'port', 'unit', ...timing]) $(key).value = config[key];
+  for (const key of /** @type {const} */ ([...endpointKeys, ...timing])) $(key).value = String(config[key]);
   $('manual').checked = Boolean(limits);
   $('min').value = limits ? nm(limits.minimum) : bounds.torque_min_nm;
   $('max').value = limits ? nm(limits.maximum) : bounds.torque_max_nm;
-  $('max-rpm').value = limits?.rpm ?? bounds.max_rpm;
+  $('max-rpm').value = String(limits?.rpm ?? bounds.max_rpm);
   $('grant').hidden = !info.can_authorize;
   showBounds();
   set('save-result', '');
@@ -131,27 +193,27 @@ function controls() {
   const blocked = occupied || Boolean(auto?.enabled);
   // Editing the draft never writes to the driver or changes a live handshake.
   const draftLocked = occupied || !live || mode !== 1;
-  for (const id of ['auto-timeout','target','speed','target-angle','auto-pickup','pickup-speed','pickup-limit','pickup-ms','entry-on','duration']) {
+  for (const id of /** @type {const} */ (['auto-timeout','target','speed','target-angle','auto-pickup','pickup-speed','pickup-limit','pickup-ms','entry-on','duration'])) {
     $(id).disabled = draftLocked;
   }
   $('auto-save').disabled = draftLocked || Boolean(auto?.enabled);
   const debug = Boolean(auto?.manual_debug);
-  const transferring = ['running','done','ack_timeout'].includes(auto?.phase)
-    || (auto?.phase === 'sync' && (auto.busy || auto.pickup_busy));
+  const transferring = ['running','done','ack_timeout'].includes(auto?.phase ?? '')
+    || (auto?.phase === 'sync' && Boolean(auto.busy || auto.pickup_busy));
   $('auto-enable').hidden = Boolean(auto?.enabled || debug || (auto?.phase === 'waiting' && auto.torque && !auto.stopped));
   $('auto-enable').disabled = blocked || !live || mode !== 1 || !info?.robot_connected;
   $('auto-disable').hidden = debug || !info?.live;
   $('auto-disable').disabled = !info?.can_configure || occupied || transferring;
   $('auto-return').hidden = !debug;
   $('auto-return').disabled = !live || occupied;
-  if ($('debug-mode')) {
-    set('return-workbench', debug ? '退出调试并返回工作台' : '返回工作台');
-    $('debug-mode').hidden = !info?.live;
-    $('debug-mode').disabled = debug ? $('auto-return').disabled : $('auto-disable').disabled;
-    set('debug-mode', debug ? '退出调试并恢复自动握手' : '进入手动调试');
+  if (debugMode) {
+    if (returnLink) returnLink.textContent = debug ? '退出调试并返回工作台' : '返回工作台';
+    debugMode.hidden = !info?.live;
+    debugMode.disabled = debug ? $('auto-return').disabled : $('auto-disable').disabled;
+    debugMode.textContent = debug ? '退出调试并恢复自动握手' : '进入手动调试';
   }
-  const idle = live && state && !blocked && info.idle;
-  for (const id of ['entry-speed','entry-angle','entry-limit']) {
+  const idle = live && state && !blocked && info?.idle;
+  for (const id of /** @type {const} */ (['entry-speed','entry-angle','entry-limit'])) {
     $(id).disabled = draftLocked || !$('entry-on').checked;
   }
   $('use-current').disabled = !idle || mode !== 1;
@@ -163,9 +225,9 @@ function controls() {
   $('prepare').hidden = !info?.live || (!needPause && !auto?.enabled);
   $('prepare').disabled = needPause ? !live || occupied || transferring : $('auto-disable').disabled;
   set('prepare', needPause ? '暂停调度' : '进入手动调试');
-  if ($('pause')) {
-    $('pause').hidden = !info?.live || info.idle;
-    $('pause').disabled = !live || occupied || transferring;
+  if (pauseButton) {
+    pauseButton.hidden = !info?.live || info.idle;
+    pauseButton.disabled = !live || occupied || transferring;
   }
   $('inspect').disabled = !live || !state || blocked;
   $('halt').disabled = !info?.live;
@@ -176,7 +238,7 @@ function controls() {
   // The read-only preflight runs before the operator sees the confirmation.
   $('switch').disabled = !idle || mode !== 0;
   $('switch_io').disabled = !idle || mode !== 1;
-  for (const id of ['tighten', 'loosen', 'free', 'pickup']) {
+  for (const id of /** @type {const} */ (['tighten', 'loosen', 'free', 'pickup'])) {
     $(id).disabled = !idle || mode !== 1;
     $(id).hidden = mode !== 1;
   }
@@ -186,10 +248,13 @@ function controls() {
   $('factory').hidden = group?.id !== 'system' || !info?.can_authorize;
   $('factory').disabled = !idle || !info?.can_authorize;
   for (const field of $('values').querySelectorAll('[data-key]')) {
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement)) continue;
     field.disabled = !live || blocked || !snapshot || field.dataset.locked === 'true';
   }
 }
+/** @param {Sample|null} sample */
 function io(sample) {
+  /** @type {[string, number|undefined, string[]][]} */
   const banks = [
     ['di',sample?.inputs,['拧紧','拧松','保留','自由转','任务 1','任务 2','任务 4','任务 8']],
     ['do',sample?.outputs,['运转','扭矩到达','系统故障','保留','浮锁','滑牙','保留','保留']],
@@ -204,8 +269,9 @@ function io(sample) {
     }));
   }
   set('io-status', '累计完成 ' + (sample?.count ?? '—') + ' · 辅助输入 ' + (hex(sample?.aux) ?? '—') +
-    ' · 控制方式 ' + (['I/O','RS485/232'][sample?.mode] ?? '—'));
+    ' · 控制方式 ' + (['I/O','RS485/232'][sample?.mode ?? -1] ?? '—'));
 }
+/** @param {Sample|null} sample */
 function readings(sample) {
   io(sample);
   if (sample) showMode(sample.mode, sample.aux);
@@ -218,16 +284,17 @@ function readings(sample) {
   set('result', result?.result);
   set('rpm', sample?.rpm);
   set('fault', hex(sample?.fault));
-  if (sample?.errors?.length || (!result && !empty)) {
+  if (!sample || sample.errors?.length || (!result && !empty)) {
     badge('反馈未确认', 'error');
     set('feedback', sample?.errors?.join(' · ') || '等待驱动器反馈');
     return;
   }
   badge('在线', 'online');
   const running = sample.outputs == null ? '状态未知' : sample.outputs & 1 ? '运转中' : '已停止';
-  set('feedback', (empty ? '尚无拧紧结果' : '最近一次拧紧' + (mode === 0 ? ' · 任务 ' + result.number : '')) + '　' + running + '　' +
-    (info.recording || '等待采集') + '　采样于 ' + new Date(sample.sampled * 1000).toLocaleTimeString());
+  set('feedback', (empty ? '尚无拧紧结果' : '最近一次拧紧' + (mode === 0 ? ' · 任务 ' + result?.number : '')) + '　' + running + '　' +
+    (info?.recording || '等待采集') + '　采样于 ' + new Date(sample.sampled * 1000).toLocaleTimeString());
 }
+/** @param {Settings} next */
 function renderSettings(next, keepDraft = false) {
   const changed = next.revision !== info?.revision;
   info = next;
@@ -236,6 +303,7 @@ function renderSettings(next, keepDraft = false) {
     done:'等待应答', ack_timeout:'应答超时', fault:'需核对'};
   set('auto-state', auto.manual_debug ? '手动调试' : auto.stopped ? '已停止' : phases[auto.phase]);
   $('auto-state').dataset.state = ['fault','ack_timeout'].includes(auto.phase) ? 'error' : auto.enabled ? 'online' : '';
+  /** @param {keyof typeof auto} name */
   const bit = name => auto[name] == null ? '—' : Number(auto[name]);
   set('auto-lines', 'BitOut32 REQ ' + bit('req') + '　BitIn32 BUSY ' + bit('busy') +
     '　BitIn33 DONE ' + bit('done') + '　BitIn34 OK ' + bit('ok'));
@@ -252,18 +320,18 @@ function renderSettings(next, keepDraft = false) {
     const {pickup, entry, entry_enabled, torque, speed, angle, free_duration_ms} = info.defaults;
     const limits = info.limits;
     $('target').value = nm(limits && limits.minimum === limits.maximum ? limits.minimum : torque);
-    $('speed').value = speed;
-    $('target-angle').value = angle / 10;
-    $('auto-timeout').value = auto.timeout_ms;
+    $('speed').value = String(speed);
+    $('target-angle').value = String(angle / 10);
+    $('auto-timeout').value = String(auto.timeout_ms);
     $('auto-pickup').checked = Boolean(auto.pickup);
-    $('pickup-speed').value = pickup.speed;
+    $('pickup-speed').value = String(pickup.speed);
     $('pickup-limit').value = nm(pickup.limit);
-    $('pickup-ms').value = pickup.duration_ms;
+    $('pickup-ms').value = String(pickup.duration_ms);
     $('entry-on').checked = entry_enabled;
-    $('entry-speed').value = entry.speed;
-    $('entry-angle').value = entry.angle / 10;
+    $('entry-speed').value = String(entry.speed);
+    $('entry-angle').value = String(entry.angle / 10);
     $('entry-limit').value = nm(entry.limit);
-    $('duration').value = free_duration_ms;
+    $('duration').value = String(free_duration_ms);
   }
   if (changed) {
     set('process','读取驱动器后显示第一步、贴合点和终拧参数。');
@@ -295,12 +363,12 @@ function renderSettings(next, keepDraft = false) {
     : !info.can_authorize && !info.live
       ? '此电脑可编辑和保存 TCP 连接。真机控制需另行授权。'
       : '输入电批或外部网关的 IPv4 地址，验证通过后保存。');
-  if ($('queue-note')) {
-    set('queue-note', !info.enabled ? '请先验证并保存 TCP 连接。'
+  if (queueNote) {
+    queueNote.textContent = !info.enabled ? '请先验证并保存 TCP 连接。'
       : !info.live ? '当前连接仅供监控。请在已授权的操作电脑上开启真机控制。'
       : info.idle ? (auto.manual_debug ? '调度已暂停，当前无运行任务。退出调试后请在工作台核对队列。'
         : '调度已暂停。点击「进入手动调试」后，机器人握手将暂停。')
-      : '动作前请暂停调度，等待当前任务结束。暂停调度不会停止正在运行的设备。');
+      : '动作前请暂停调度，等待当前任务结束。暂停调度不会停止正在运行的设备。';
   }
   if (auto.enabled) {
     set('access', '机器人握手使用已保存的参数。可先编辑草稿，' +
@@ -322,6 +390,7 @@ function renderSettings(next, keepDraft = false) {
         : '可以编辑并保存默认值。下发前请暂停调度，等待任务结束。'));
   }
 }
+/** @param {Control} s */
 function renderControl(s) {
   if (s.revision !== state?.revision || (state?.busy && !s.busy)) {
     badge('等待采样');
@@ -334,11 +403,11 @@ function renderControl(s) {
   const l = s.limits;
   $('target').min = nm(l.minimum);
   $('target').max = nm(l.maximum);
-  $('speed').max = l.rpm;
-  $('pickup-speed').min = -l.rpm;
-  $('pickup-speed').max = l.rpm;
+  $('speed').max = String(l.rpm);
+  $('pickup-speed').min = String(-l.rpm);
+  $('pickup-speed').max = String(l.rpm);
   $('pickup-limit').max = nm(l.maximum);
-  $('entry-speed').max = l.rpm;
+  $('entry-speed').max = String(l.rpm);
   $('entry-limit').max = nm(l.maximum);
   if (s.ready && s.task === task() && loaded !== s.revision) {
     if (s.mode === 1) {
@@ -356,13 +425,13 @@ function renderControl(s) {
   const modeLabel = s.mode === 1 ? '通信控制 · ' : s.mode === 0 ? 'I/O 控制 · ' : '';
   set('state', modeLabel + s.status + ' · ' + s.note);
   if (s.status === '已切换') set('state', modeLabel + '已切换。下一次操作会自动读取驱动器。');
-  if (s.ready && s.mode === 0 && info.idle) {
+  if (s.ready && s.mode === 0 && info?.idle) {
     set('state', 'I/O 任务号用于查看和编辑配方，现场 DI5–DI8 选择运行任务。直接下发前请释放启动信号，切换为通信控制。');
   }
   if (mode === 0 && s.ready && s.task !== task()) set('state', '任务号已切换，请重新读取驱动器。');
   const reverse = (s.reverse_steps || []).map(([rpm,angle,limit,wait],i) =>
     '第 ' + (i + 1) + ' 步 ' + rpm + ' rpm / ' + angle/10 + '° / ' + nm(limit) + ' N·m / 等待 ' + wait + ' ms');
-  set('reverse', s.task !== task() || !reverse.length ? '' : '拧松 · ' + reverse.join('，') +
+  set('reverse', s.task !== task() || !reverse.length || s.free_limit == null ? '' : '拧松 · ' + reverse.join('，') +
     '　自由运行 · ' + s.free_speed + ' rpm / ' + nm(s.free_limit) + ' N·m');
   if (s.busy) {
     badge('操作中');
@@ -383,12 +452,15 @@ function renderControl(s) {
   controls();
 }
 
+/** @param {number} delay */
 function schedule(delay) {
   clearTimeout(timer);
   timer = setTimeout(poll, delay);
 }
+/** @param {number} id */
 async function heartbeat(id) {
   const revision = owner;
+  if (!state || !revision) return;
   const {op,trace} = state;
   // Only a pulse for this exact revision may be repeated. A late pulse cannot
   // revive the server's expired lease or start a different command.
@@ -397,11 +469,11 @@ async function heartbeat(id) {
     try {
       const next = await api('manual', {action:'pulse',revision}, 650, trace);
       if (id !== generation || revision !== owner || document.hidden) return;
-      if (attempt && motion.includes(op)) diagnostic(op,'pulse_recovered',trace);
+      if (attempt && op && motion.includes(op)) diagnostic(op,'pulse_recovered',trace);
       renderControl(next);
       return;
     } catch (error) {
-      if (!error.transport || attempt) throw error;
+      if (!(error instanceof Error && 'transport' in error && error.transport) || attempt) throw error;
     }
   }
 }
@@ -417,11 +489,11 @@ async function poll() {
     if (id !== generation) return;
     renderSettings(next);
     fresh = true;
-    if (info.live) renderControl(info.control);
-    if (!reading && info.enabled && !state?.busy && !state?.uncertain && Date.now() - lastMetrics >= 1900) {
+    if (next.live) renderControl(next.control);
+    if (!reading && next.enabled && !state?.busy && !state?.uncertain && Date.now() - lastMetrics >= 1900) {
       lastMetrics = Date.now();
       const sample = await api('metrics', undefined, 6500);
-      if (id === generation && sample.revision === info.revision) readings(sample);
+      if (id === generation && sample.revision === next.revision) readings(sample);
     }
   } catch (e) {
     if (id !== generation) return;
@@ -429,9 +501,9 @@ async function poll() {
     const lost = owner || (state?.busy && state.op !== 'inspect');
     owner = null;
     readings(null);
-    set('feedback', e.message);
-    if (lost) {
-      if (!recovery && motion.includes(state.op)) diagnostic(state.op,'pulse_lost',state.trace);
+    set('feedback', e instanceof Error ? e.message : String(e));
+    if (lost && state) {
+      if (!recovery && state.op && motion.includes(state.op)) diagnostic(state.op,'pulse_lost',state.trace);
       recovery = {trace:state.trace,action:state.op};
       report('动作状态暂未确认，已停止发送心跳。请立即现场核对，未停转请使用独立急停。');
       try {
@@ -446,6 +518,7 @@ async function poll() {
     }
   }
 }
+/** @param {ToolPath} path @param {Command} body @param {string} [trace] */
 async function send(path, body, trace) {
   const id = ++generation;
   clearTimeout(timer);
@@ -455,12 +528,12 @@ async function send(path, body, trace) {
   controls();
   report();
   try {
-    const result = await api(path, body, path === 'manual' ? 3500 : 14000, trace);
-    if (id !== generation) return;
     if (path !== 'manual') {
+      const result = await api(path, body, 14000, trace);
+      if (id !== generation) return;
       // Only our own limit edits and entry into manual mode may carry a draft
       // across revisions. Reload saved values on external changes or rebinds.
-      const keepDraft = info.live && result.live && ['host','port','unit'].every(k => info.config[k] === result.config[k])
+      const keepDraft = info?.live && result.live && endpointKeys.every(k => info?.config[k] === result.config[k])
         && (path === 'connection' || (path === 'handshake' && body.action === 'disable'));
       renderSettings(result, keepDraft);
       if (result.live) renderControl(result.control);
@@ -472,14 +545,18 @@ async function send(path, body, trace) {
         $('save-result').dataset.state = 'online';
       }
     } else {
-      if (writes.includes(body.action)) {
+      const result = await api(path, body, 3500, trace);
+      if (id !== generation) return;
+      if (body.action && writes.includes(body.action)) {
         if (result.busy && !document.hidden && (!trace || result.trace === trace) && body.action === result.op) owner = result.revision;
         invalidate('已提交指令，请核对执行状态并重新读取参数。');
       }
       renderControl(result);
     }
-  } catch (e) {
-    diagnostic(body.action, e.timeout ? 'request_timeout' : 'request_failed', trace);
+  } catch (error) {
+    const e = error instanceof Error ? error : Error(String(error));
+    const transport = 'transport' in e && e.transport;
+    diagnostic(body.action, 'timeout' in e && e.timeout ? 'request_timeout' : 'request_failed', trace);
     if (id !== generation) return;
     fresh = false;
     owner = null;
@@ -487,9 +564,9 @@ async function send(path, body, trace) {
       const target = path === 'handshake' ? 'auto-report' : 'save-result';
       set(target, e.message);
       $(target).dataset.state = 'error';
-    } else if (e.transport && body.action === 'stop') {
+    } else if (transport && body.action === 'stop') {
       report('停止请求未收到应答。请立即现场核对，未停转请使用独立急停。');
-    } else if (e.transport && writes.includes(body.action)) {
+    } else if (transport && body.action && writes.includes(body.action)) {
       recovery = {trace,action:body.action};
       report(e.message + '，正在只读核对本次请求。请先确认停机，勿重复启动。');
       try {
@@ -511,6 +588,7 @@ async function send(path, body, trace) {
     }
   }
 }
+/** @param {ToolPath} path @param {Command} body @param {string} summary @param {string} [trace] */
 function confirmAction(path, body, summary, trace) {
   confirmation = {path, body, trace};
   const setup = path === 'connection';
@@ -526,6 +604,7 @@ function confirmAction(path, body, summary, trace) {
   $('confirmBox').showModal();
   diagnostic(body.action, 'dialog', trace);
 }
+/** @param {boolean} manual */
 async function changeDebugMode(manual) {
   if (busy || !info?.live || !fresh || (manual ? $('auto-disable') : $('auto-return')).disabled) return false;
   if (!confirm(manual ? '进入手动调试将暂停机器人拧紧和取钉握手。请确认机器人已停稳且没有待处理的电批请求。'
@@ -536,8 +615,8 @@ async function changeDebugMode(manual) {
 }
 $('auto-disable').onclick = () => changeDebugMode(true);
 $('auto-return').onclick = () => changeDebugMode(false);
-if ($('debug-mode')) $('debug-mode').onclick = () => changeDebugMode(!info.handshake.manual_debug);
-if ($('return-workbench')) $('return-workbench').onclick = async event => {
+if (debugMode) debugMode.onclick = () => changeDebugMode(!info?.handshake.manual_debug);
+if (returnLink) returnLink.onclick = async event => {
   if (!info?.handshake.manual_debug || event.metaKey || event.ctrlKey) return;
   event.preventDefault();
   if (await changeDebugMode(false)) location.assign('/tasks#e350');
@@ -549,7 +628,7 @@ $('debug-link').onclick = async event => {
 };
 for (const action of ['save','enable']) {
   $('auto-' + action).onclick = () => {
-    if (!$('parameters').reportValidity() || !$('auto-timeout').reportValidity() ||
+    if (!info || !$('parameters').reportValidity() || !$('auto-timeout').reportValidity() ||
         !$('entry-form').reportValidity() || !$('duration').reportValidity() || !validatePickup()) return;
     const body = {action, ...targets(), cap_steps:true, timeout_ms:Number($('auto-timeout').value),
       pickup:pickupSettings(), pickup_enabled:$('auto-pickup').checked,
@@ -562,8 +641,7 @@ for (const action of ['save','enable']) {
       '\n认帽 · ' + body.pickup.speed + ' rpm · ' + nm(body.pickup.limit) + ' N·m · ' + body.pickup.duration_ms +
       ' ms\n自由运行 · ' + body.free_duration_ms + ' ms\n机器人认帽 · ' + (body.pickup_enabled ? '启用' : '关闭');
     if (action === 'enable') {
-      body.confirmed = true;
-      confirmAction('handshake', body, $('endpoint').textContent + '\n' + summary +
+      confirmAction('handshake', {...body, confirmed:true}, $('endpoint').textContent + '\n' + summary +
         ' · 超时 ' + body.timeout_ms + ' ms。第一步、第三步超过设定转速时会降至 ' + body.speed +
         ' rpm。请确认 BitOut32、BitIn32–34 映射和通信参数。新的请求会启动电批。' +
         (body.pickup_enabled ? '\n请核对 BitOut33 和 BitIn35–37。保持请求转动，撤销即停。' : ''));
@@ -575,9 +653,11 @@ for (const action of ['save','enable']) {
 }
 $('settings').onsubmit = (event) => {
   event.preventDefault();
+  if (!info) return;
+  /** @type {ConnectionBody} */
   const body = {revision: info.revision, host: $('host').value.trim(), port: Number($('port').value), unit: Number($('unit').value)};
   for (const key of timing) body[key] = Number($(key).value);
-  const changed = ['host', 'port', 'unit'].some(key => body[key] !== info.config[key]);
+  const changed = endpointKeys.some(key => body[key] !== info?.config[key]);
   const endpoint = body.host + ':' + body.port + ' · ' + body.unit + ' 号站';
   if (info.can_authorize && $('manual').checked) {
     if (info.limits && changed) {
@@ -597,18 +677,18 @@ $('settings').onsubmit = (event) => {
   }
 };
 $('disconnect').onclick = () => {
-  if (confirm('确认断开电批？后台采集将暂停，断开期间的结果可能缺失。')) send('disconnect', {revision:info.revision});
+  if (info && confirm('确认断开电批？后台采集将暂停，断开期间的结果可能缺失。')) send('disconnect', {revision:info.revision});
 };
-$('reconnect').onclick = () => send('connection',{...info.config,revision:info.revision});
+$('reconnect').onclick = () => info && send('connection',{...info.config,revision:info.revision});
 $('setup-control').onclick = () => {
   $('editor').open = true;
-  const field = !info.configured ? $('host') : $('manual').checked ? $('min') : $('manual');
+  const field = !info?.configured ? $('host') : $('manual').checked ? $('min') : $('manual');
   field.scrollIntoView({block: 'center'});
   field.focus();
 };
 async function pauseQueue() {
   if (!info?.live || !confirm('确认暂停 MDDriver 任务调度？当前任务会继续运行，等待任务将保留。')) return;
-  if ($('pause')) $('pause').disabled = true;
+  if (pauseButton) pauseButton.disabled = true;
   $('prepare').disabled = true;
   try {
     const response = await fetch('/api/tasks/pause', {
@@ -623,32 +703,35 @@ async function pauseQueue() {
     report('未确认调度暂停，请检查任务队列。');
   }
 }
-if ($('pause')) $('pause').onclick = pauseQueue;
-$('prepare').onclick = () => info.idle ? changeDebugMode(true) : pauseQueue();
+if (pauseButton) pauseButton.onclick = pauseQueue;
+$('prepare').onclick = () => info?.idle ? changeDebugMode(true) : pauseQueue();
 $('parameters').onsubmit = event => event.preventDefault();
 $('entry-form').onsubmit = event => event.preventDefault();
 $('entry-on').onchange = () => { compareTargets(); controls(); };
 $('parameters').oninput = compareTargets;
 $('use-current').onclick = async () => {
-  if (!await checkAction('tighten') || !inspected('tighten') || document.hidden) return;
+  if (!await checkAction('tighten') || !inspected('tighten') || !state?.ready || document.hidden) return;
   $('target').value = nm(state.torque);
-  $('target-angle').value = state.angle/10;
-  $('speed').value = state.speed;
+  $('target-angle').value = String(state.angle/10);
+  $('speed').value = String(state.speed);
   $('entry-on').checked = false;
   compareTargets();
   controls();
 };
 $('pickup-settings').onsubmit = event => event.preventDefault();
-$('inspect').onclick = () => send('manual', {action:'inspect', ...(mode === 0 ? {task:task()} : {current:true}), revision:state.revision});
+$('inspect').onclick = () => state && send('manual', {action:'inspect', ...(mode === 0 ? {task:task()} : {current:true}), revision:state.revision});
 $('halt').onclick = () => send('manual', {action: 'stop'});
 $('pickup-stop').onclick = $('halt').onclick;
 
+/** @param {string} action */
 function inspected(action) {
   return state?.ready && state.mode === mode && mode === (action === 'switch' ? 0 : 1) &&
     (action === 'switch' || action === 'switch_io' || (state.current && state.task === task()));
 }
 
+/** @param {string} action @param {string} [trace] */
 async function checkAction(action, trace) {
+  if (!state || !info) return false;
   if (inspected(action)) return true;
   const id = ++generation;
   const connection = info.revision;
@@ -679,7 +762,7 @@ async function checkAction(action, trace) {
       await new Promise(resolve => setTimeout(resolve, 150));
     }
   } catch (error) {
-    if (id === generation) report(error.message);
+    if (id === generation) report(error instanceof Error ? error.message : String(error));
   } finally {
     if (id === generation) {
       busy = false;
@@ -691,12 +774,14 @@ async function checkAction(action, trace) {
 }
 
 for (const action of motion) {
-  $(action).onclick = async () => {
+  const button = buttons(action);
+  button.onclick = async () => {
     if (action === 'tighten' && (!$('parameters').reportValidity() || !$('entry-form').reportValidity())) return;
     if (action === 'pickup' && !validatePickup()) return;
     if (action === 'free' && !$('duration').reportValidity()) return;
     const trace = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('');
-    if (!await checkAction(action, trace) || $(action).disabled || document.hidden) return;
+    if (!await checkAction(action, trace) || !state?.ready || button.disabled || document.hidden) return;
+    /** @type {MotionBody} */
     const body = {action, revision: state.revision};
     let detail = '从 I/O 切换为通信控制（RS485/232）。请确认外部启动信号已释放。本操作不会下发拧紧指令。';
     if (['loosen','free'].includes(action)) body.task = task();
@@ -709,38 +794,41 @@ for (const action of motion) {
       detail = '自由运行 ' + body.duration_ms + ' ms · ' + state.free_speed + ' rpm · 限制 ' + nm(state.free_limit) + ' N·m';
     }
     if (action === 'pickup') {
-      Object.assign(body, pickupSettings(), {current:true});
-      detail = pickupSummary(body) + '\n手动到时停止，不执行拧紧。';
+      const pickup = pickupSettings();
+      Object.assign(body, pickup, {current:true});
+      detail = pickupSummary(pickup) + '\n手动到时停止，不执行拧紧。';
     }
     if (action === 'tighten') {
-      if (state.tightening_type !== 1) return report('当前驱动器没有处于三步扭矩模式，未启动。');
-      Object.assign(body, targets(), {current:true, cap_steps:true});
+      if (state.mode !== 1 || state.tightening_type !== 1) return report('当前驱动器没有处于三步扭矩模式，未启动。');
+      const target = targets();
+      Object.assign(body, target, {current:true, cap_steps:true});
       let entryNote = '沿用当前第一步，入牙角度 ' + state.first_angle/10 + '°。';
       if ($('entry-on').checked) {
         body.entry = entrySettings();
         const entry = body.entry;
-        if (!validEntry(body, entry)) return;
+        if (!validEntry(target, entry)) return;
         entryNote = '写入第一步并保留 · ' + entry.speed + ' rpm / ' + entry.angle/10 + '° / 上限 ' + nm(entry.limit) + ' N·m。';
       }
-      detail = '驱动器当前 · ' + describe(state) + '\n通信下发并拧紧 · ' + describe(body) +
-        '\n' + entryNote + '\n' + speedSummary(body.speed,body.entry) +
+      detail = '驱动器当前 · ' + describe(state) + '\n通信下发并拧紧 · ' + describe(target) +
+        '\n' + entryNote + '\n' + speedSummary(target.speed,body.entry) +
         '\n写入变化值并核对后立即启动。此操作不包含认帽。';
-    } else if (action === 'loosen') detail = $('reverse').textContent;
+    } else if (action === 'loosen') detail = $('reverse').textContent ?? '';
     confirmAction('manual', body, state.limits.device + ' · ' + state.limits.unit + ' 号站 · ' + detail, trace);
   };
 }
-$('confirmBox').oncancel = () => diagnostic(confirmation.body.action, 'cancelled', confirmation.trace);
+$('confirmBox').oncancel = () => diagnostic(confirmation?.body.action, 'cancelled', confirmation?.trace);
 $('cancel').onclick = () => {
-  diagnostic(confirmation.body.action, 'cancelled', confirmation.trace);
+  diagnostic(confirmation?.body.action, 'cancelled', confirmation?.trace);
   $('confirmBox').close();
 };
 $('execute').onclick = () => {
+  if (!confirmation || !info) return;
   const {path, body, trace} = confirmation;
   if (body.action === 'factory' && $('proof').value !== 'RESTORE FACTORY') return;
   $('confirmBox').close();
   if (body.revision !== (path === 'manual' ? state?.revision : info.revision) ||
-      (motion.includes(body.action) && !inspected(body.action)) ||
-      (path === 'manual' && buttons(body.action).disabled) ||
+      (body.action && motion.includes(body.action) && !inspected(body.action)) ||
+      (path === 'manual' && (!body.action || buttons(body.action).disabled)) ||
       (path === 'handshake' && (body.robot_revision !== info.robot_revision || $('auto-enable').disabled))) {
     diagnostic(body.action, 'expired', trace);
     report('状态已变化，请重新读取后再操作。');
@@ -767,9 +855,9 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', leave);
 
 $('proof').oninput = () => { $('execute').disabled = $('proof').value !== 'RESTORE FACTORY'; };
-$('resetFault').onclick = () => confirmAction('manual',
+$('resetFault').onclick = () => state && confirmAction('manual',
   {action: 'reset', confirm: 'RESET', revision: state.revision}, $('endpoint').textContent + ' · 复位故障。请先排除故障原因。');
-$('factory').onclick = () => confirmAction('manual',
+$('factory').onclick = () => state && confirmAction('manual',
   {action: 'factory', confirm: 'RESTORE FACTORY', revision: state.revision},
   $('endpoint').textContent + ' · 恢复出厂设置会清除驱动器配置，可能导致通信中断。请先备份配方。');
 
@@ -782,6 +870,7 @@ const hints = {
   home: '启用前请确认回归路径及方向。开关、速度、偏移和延时为驱动器全局参数。',
   system: '仅设置电批一侧的通信参数。修改站号或波特率后需断电重启驱动器，并同步调整外部设备和 TCP 连接。',
 };
+/** @param {string} message */
 function paramNote(message, error = false) {
   set('param-note', message);
   $('param-note').dataset.state = error ? 'error' : '';
@@ -794,13 +883,15 @@ function invalidate(message = '') {
   paramNote(message);
   if (group) showGroup();
 }
+/** @param {number} value @param {Field} f */
 function scaled(value, f) {
   return (value / (10 ** f.digits)).toFixed(f.digits);
 }
 function showGroup() {
+  if (!group || !catalog) return;
   set('panel-title', (group.global ? '全局' : mode === 0 ? '任务 ' + task() : '当前通信参数') + ' · ' + group.title);
   set('help', hints[group.id]);
-  for (const b of $('groups').children) b.setAttribute('aria-pressed', String(b.dataset.id === group.id));
+  for (const b of $('groups').children) b.setAttribute('aria-pressed', String(b.getAttribute('data-id') === group.id));
   $('values').replaceChildren();
   for (const f of group.fields) {
     const value = snapshot?.values[f.key];
@@ -808,12 +899,12 @@ function showGroup() {
     label.append(f.label + (f.unit ? ' · ' + f.unit : ''));
     const choices = f.unit === 'bps' ? catalog.baud : f.key === 'enabled' ? ['关闭','开启']
       : ['mode','mode_config'].includes(f.key) ? ['I/O','RS485/232'] : null;
-    const el = document.createElement(choices ? 'select' : 'input');
-    if (choices) {
+    const el = choices ? document.createElement('select') : document.createElement('input');
+    if (el instanceof HTMLSelectElement && choices) {
       el.add(new Option('—',''));
-      choices.forEach((v,i) => el.add(new Option(v, String(i))));
+      choices.forEach((v,i) => el.add(new Option(String(v), String(i))));
       if (value != null && choices[value] == null) el.add(new Option('原始值 ' + hex(value),String(value)));
-    } else {
+    } else if (el instanceof HTMLInputElement) {
       el.type = 'number';
       el.step = String(10 ** -f.digits);
       el.min = scaled(f.low,f);
@@ -824,7 +915,7 @@ function showGroup() {
     el.dataset.locked = String(f.readonly || value == null || (choices && choices[value] == null));
     el.value = value == null ? '' : scaled(value,f);
     el.oninput = () => {
-      el.dataset.edited = String(el.value === '' || Number(el.value) !== value / (10 ** f.digits));
+      el.dataset.edited = String(value == null || el.value === '' || Number(el.value) !== value / (10 ** f.digits));
       edits = Boolean($('values').querySelector('[data-edited="true"]'));
       controls();
     };
@@ -858,8 +949,8 @@ async function loadCatalog() {
       $('groups').append(button);
     }
     group = result.groups[0];
-    invalidate(info.enabled ? '请先读取本组。' : '请先建立 TCP 连接。');
-  } catch (err) { paramNote(err.message,true); }
+    invalidate(info?.enabled ? '请先读取本组。' : '请先建立 TCP 连接。');
+  } catch (err) { paramNote(err instanceof Error ? err.message : String(err),true); }
 }
 $('open').onclick = () => {
   $('panel').hidden = false;
@@ -873,13 +964,14 @@ $('task').onchange = () => {
   if (state) renderControl(state);
 };
 $('read').onclick = async () => {
+  if (!group || !info) return;
   if (edits && !confirm('读取将放弃未写入的修改，是否继续？')) return;
   const id = ++readId;
   reading = true;
   controls();
   paramNote('正在读取驱动器…');
   try {
-    const result = await api('parameters?group=' + group.id + '&task=' + task(),undefined,25000);
+    const result = await api(`parameters?group=${group.id}&task=${task()}`,undefined,25000);
     if (id !== readId) return;
     if (result.revision !== info.revision) throw Error('连接设置已变化。');
     snapshot = result;
@@ -888,7 +980,7 @@ $('read').onclick = async () => {
     paramNote(failed ? failed + ' 项未能读取，已禁用。' : '读取完成。仅写入已修改项。', Boolean(failed));
     showGroup();
   } catch (err) {
-    if (id === readId) { invalidate(); paramNote(err.message,true); }
+    if (id === readId) { invalidate(); paramNote(err instanceof Error ? err.message : String(err),true); }
   } finally {
     if (id === readId) { reading = false; controls(); }
   }
@@ -896,10 +988,16 @@ $('read').onclick = async () => {
 $('recipe').noValidate = true;
 $('recipe').onsubmit = event => {
   event.preventDefault();
-  if ($('configure').disabled) return;
-  const before = {}, values = {}, changes = [];
+  if ($('configure').disabled || !group || !catalog || !snapshot || !state) return;
+  /** @type {Record<string,number>} */
+  const before = {};
+  /** @type {Record<string,number>} */
+  const values = {};
+  const changes = [];
   for (const el of $('values').querySelectorAll('[data-edited="true"]')) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
     const f = group.fields.find(x => x.key === el.dataset.key);
+    if (!f) return;
     if (el.disabled || el.value === '' || !el.reportValidity() ||
         (['first_speed','speed'].includes(f.key) && Number(el.value) === 0)) {
       paramNote('请核对 ' + f.label + ' 的范围和小数位。',true);
@@ -907,11 +1005,12 @@ $('recipe').onsubmit = event => {
     }
     before[f.key] = snapshot.values[f.key];
     values[f.key] = Math.round(Number(el.value) * (10 ** f.digits));
-    const show = v => f.unit === 'bps' ? catalog.baud[v] : scaled(v,f);
+    /** @param {number} v */
+    const show = v => f.unit === 'bps' ? catalog?.baud[v] : scaled(v,f);
     changes.push(f.label + '　' + show(before[f.key]) + ' → ' + show(values[f.key]) + ' ' + f.unit);
   }
   confirmAction('manual', {action:'configure',group:group.id,task:task(),before,values,confirmed:true,revision:state.revision},
     [$('endpoint').textContent, $('panel-title').textContent, ...changes, hints[group.id]].join('\n'));
 };
-document.getElementById('refresh-feedback').addEventListener('click', () => schedule(0));
+document.getElementById('refresh-feedback')?.addEventListener('click', () => schedule(0));
 poll();

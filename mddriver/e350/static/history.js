@@ -1,9 +1,23 @@
 "use strict";
-const $ = (id) => document.getElementById(id);
+/** @import {HistoryControl} from "../../../types/controls" */
+/** @template {string} Id @param {Id} id */
+function $(id) {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`页面缺少控件 ${id}`);
+  return /** @type {HistoryControl<Id>} */ (node);
+}
+/**
+ * @typedef {{stamp:number, unit:number, number:number, torque:number, angle:number, elapsed:number, device:string, code:number, result:string}} HistoryRow
+ * @typedef {{rows:HistoryRow[], total:number, ok:number, average:number|null, size:number, page:number, stations:number[], states:Record<number, string>, can_configure:boolean, can_delete:boolean, until:number, missed:number}} HistoryPage
+ * @typedef {{start:number, end:number, unit:number, until:number, expected:number, confirm:string}} HistorySelection
+ */
+/** @param {string} id @param {string} value */
 const set = (id, value) => {
   $(id).textContent = value;
 };
+/** @param {number} n */
 const pad = (n) => String(n).padStart(2, "0");
+/** @param {Date} date */
 function stamp(date, seconds = true) {
   const day = [
     date.getFullYear(),
@@ -24,17 +38,20 @@ function stamp(date, seconds = true) {
       : "")
   );
 }
+/** @type {HistorySelection} */
 let selection;
 let filters = new URLSearchParams(),
   current = 1,
-  units = [],
   sequence = 0;
+/** @type {number[]} */
+let units = [];
 for (let i = 1; i <= 127; i++)
   $("station").add(new Option(i + " 号站", String(i)));
 function error(message = "") {
   $("error").hidden = !message;
   set("error", message);
 }
+/** @param {HistoryPage} data */
 function show(data) {
   const { rows, total, ok, average, size, page, stations, states } = data;
   units = stations;
@@ -56,7 +73,7 @@ function show(data) {
   set("ok", ok.toLocaleString());
   set("other", (total - ok).toLocaleString());
   set("rate", total ? ((100 * ok) / total).toFixed(1) + "%" : "—");
-  set("average", total ? average.toFixed(3) : "—");
+  set("average", total && average != null ? average.toFixed(3) : "—");
   $("gap").hidden = !data.missed;
   set(
     "gap",
@@ -82,7 +99,7 @@ function show(data) {
       item.elapsed,
     ].forEach((value, i) => {
       const cell = tr.insertCell();
-      cell.textContent = value;
+      cell.textContent = String(value);
       if (i) cell.dataset.label = headings[i];
       else {
         const device = document.createElement("small");
@@ -122,7 +139,7 @@ async function load(page = 1, fresh = false) {
   const ticket = ++sequence;
   const params = new URLSearchParams(filters);
   if (fresh) params.delete("until");
-  params.set("page", page);
+  params.set("page", String(page));
   $("export").disabled = true;
   $("prev").disabled = $("next").disabled = true;
   error();
@@ -134,16 +151,16 @@ async function load(page = 1, fresh = false) {
     if (ticket !== sequence) return;
     if (!res.ok) throw Error(data.error);
     filters = params;
-    filters.set("until", data.until);
+    filters.set("until", String(data.until));
     show(data);
   } catch (e) {
-    if (ticket === sequence) error(e.message || "历史记录加载失败");
+    if (ticket === sequence) error((e instanceof Error && e.message) || "历史记录加载失败");
   }
 }
 function query() {
   const params = new URLSearchParams({
     unit: $("station").value,
-    tz: -new Date().getTimezoneOffset(),
+    tz: String(-new Date().getTimezoneOffset()),
   });
   const start = $("startAt").value,
     end = $("endAt").value;
@@ -151,8 +168,8 @@ function query() {
     error("结束时间不能早于开始时间");
     return;
   }
-  if (start) params.set("start", new Date(start).getTime());
-  if (end) params.set("end", new Date(end).getTime() + 60000);
+  if (start) params.set("start", String(new Date(start).getTime()));
+  if (end) params.set("end", String(new Date(end).getTime() + 60000));
   filters = params;
   load();
 }
@@ -160,23 +177,24 @@ $("filter").onsubmit = (e) => {
   e.preventDefault();
   query();
 };
-const presets = document.querySelectorAll("[data-days]");
+const presets = document.querySelectorAll("button[data-days]");
+/** @param {Element|null} button */
 function highlight(button) {
-  for (const b of presets) b.setAttribute("aria-pressed", b === button);
+  for (const b of presets) b.setAttribute("aria-pressed", String(b === button));
 }
 for (const id of ["startAt", "endAt"]) $(id).oninput = () => highlight(null);
 for (const b of presets)
-  b.onclick = () => {
+  b.addEventListener("click", () => {
     const start = new Date(),
       end = new Date();
     start.setHours(0, 0, 0, 0);
-    start.setDate(start.getDate() - Number(b.dataset.days) + 1);
+    start.setDate(start.getDate() - Number(b.getAttribute("data-days")) + 1);
     end.setHours(23, 59, 0, 0);
     $("startAt").value = stamp(start, false);
     $("endAt").value = stamp(end, false);
     highlight(b);
     query();
-  };
+  });
 $("clearFilters").onclick = () => {
   $("filter").reset();
   highlight(null);
@@ -215,7 +233,7 @@ $("save").onclick = async () => {
     $("setupDialog").close();
     load(1, true);
   } catch (e) {
-    set("setupError", e.message);
+    set("setupError", e instanceof Error ? e.message : "保存失败");
     $("setupError").hidden = false;
   } finally {
     $("save").disabled = false;
@@ -252,7 +270,7 @@ $("deleteForm").onsubmit = async (event) => {
     $("deleteDialog").close();
     await load(1, true);
   } catch (e) {
-    set("deleteError", e.message);
+    set("deleteError", e instanceof Error ? e.message : "删除结果待核对");
   } finally {
     $("adminKey").value = "";
     $("destroy").disabled = false;
