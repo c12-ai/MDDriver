@@ -390,6 +390,8 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual(self.model.holding_writes[24], (0, 0))  # IntIn2 = 0: power off
         self.assertTrue(self.model.control_word & (1 << 12))  # fresh force-control calibration
         events.wait_for("vision_task", lambda data: data["stage"] == "retrying")
+        # Retrying is announced before the controller acknowledges the start of plan 2.
+        wait_until(lambda: self.api("GET", f"/api/tasks/{task}")[1]["task"]["event_code"] == "program_started")
         self.end_plan()
 
         self.wait_plan(12)
