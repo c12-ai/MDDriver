@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from mddriver.agv import AgvRejected, AgvStatus
@@ -21,7 +20,7 @@ class StopRecheckTests(unittest.TestCase):
         self.logs = self.enterContext(self.assertLogs("mddriver.workflow", "WARNING"))
         self.execution = WorkflowExecution()
         self.workflow = Workflow()
-        self.execution.server = SimpleNamespace(workflow=self.workflow)
+        self.execution.server = Mock(spec_set=["workflow"], workflow=self.workflow)
         self.execution._workflow_connection = Mock(return_value=(1, 2))
 
     def check(self, *samples):

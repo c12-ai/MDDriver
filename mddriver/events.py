@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from threading import Lock
 from typing import Any
@@ -51,7 +51,7 @@ class EventBus:
         return seq
 
     @asynccontextmanager
-    async def subscribe(self, *, global_stream: bool = False) -> AsyncIterator[asyncio.Queue[Event]]:
+    async def subscribe(self, *, global_stream: bool = False) -> AsyncGenerator[asyncio.Queue[Event], None]:
         entry = (asyncio.get_running_loop(), asyncio.Queue[Event](maxsize=QUEUE_SIZE))
         with self._lock:
             self._subscribers.add(entry)

@@ -15,7 +15,7 @@ LOG.propagate = False
 if not LOG.handlers:
     LOG.addHandler(logging.StreamHandler())
 
-trace = ContextVar("e350_trace", default=None)
+trace: ContextVar[str | None] = ContextVar("e350_trace", default=None)
 
 
 @contextmanager

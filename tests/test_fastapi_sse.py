@@ -21,7 +21,7 @@ from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.robot import RobotController
 from mddriver.vision import CaptureStore
 from mddriver.web import WebServer
-from tests import fake_amr_sdk
+from tests import fake_amr_sdk, required
 from tests.fake_cameras import FakeCameraHub
 from tests.modbus_peer import FlexivSimulator
 from tests.seer_peer import SeerSimulator
@@ -471,7 +471,7 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual({event["task_id"] for event in events}, {task["id"]})
 
     def test_repeated_program_15_timeout_records_ack_freezes_feedback_and_clears_on_recovery(self):
-        arm = self.server.connection.controller
+        arm = required(self.server.connection.controller)
         arm.config = replace(arm.config, step_timeout=0.2)
         self.model.plan_id = 15
         self.model.program_request = self.model.motor_on = True
@@ -548,7 +548,7 @@ class FastApiServerTests(unittest.TestCase):
         self.assertEqual(sum(1 for addr, values in self.model.writes if addr == 4 and values[0] & 1), 1)
 
     def test_repeated_program_15_can_start_with_identical_control_writes_after_binding_stop(self):
-        arm = self.server.connection.controller
+        arm = required(self.server.connection.controller)
         sequences = []
         for inputs in (Inputs(), Inputs(pause=5, stop=1)):
             arm.config = replace(arm.config, inputs=inputs)
@@ -622,7 +622,7 @@ class FastApiServerTests(unittest.TestCase):
 
         receiver, config, url = endpoint(self)
         hooks = Webhooks(config)
-        self.server.webhooks = self.server.vision.webhooks = hooks
+        self.server.webhooks = required(self.server.vision).webhooks = hooks
         spec = self.api("GET", "/openapi.json")[1]["paths"]
         for path in ("/api/tasks", "/api/tasks/program-15", "/api/v1/vision-tasks"):
             cb = next(iter(spec[path]["post"]["callbacks"].values()))

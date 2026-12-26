@@ -452,9 +452,12 @@ class TaskQueue:
         if task.kind == "vision" and self._server.vision is not None:
             self._server.vision.finish(task.id, state, message)
         if task.callback_url:
+            assert self._server.webhooks is not None  # Checked on admission.
             data = {"state": state, "message": message}
             if task.kind == "vision":
+                assert self._server.vision is not None
                 view = self._server.vision.view(task.id)
+                assert view is not None
                 data.update(verdict=view["verdict"], capture_seq=view["capture_seq"])
             self._server.webhooks.emit(task.id, task.callback_url, f"task.{state}", data)
 
@@ -479,6 +482,7 @@ class TaskQueue:
                 task = self._pending.pop(0).changed("checking", "正在检查设备状态", state="running")
                 self._active = task
                 if task.callback_url:
+                    assert self._server.webhooks is not None
                     self._server.webhooks.emit(task.id, task.callback_url, "task.started", {"state": "running"})
             self._notify()
             try:

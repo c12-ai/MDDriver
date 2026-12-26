@@ -7,6 +7,7 @@ import socket
 import struct
 import threading
 import time
+from typing import TypedDict, Unpack
 
 from . import events, parameters
 from .telemetry import DOUBLE_WORDS, ExceptionResponse, check_span, holding, receive, task as decode_result
@@ -147,6 +148,48 @@ class PickupReleased(Cancelled):
     """The robot lowered the pickup request while the session was still valid."""
 
 
+class DriveState(TypedDict, total=False):
+    """Live fields are populated as the controller reads the device."""
+
+    task: int
+    busy: bool
+    uncertain: bool
+    note: str
+    status: str
+    op: str
+    source: str
+    current: bool
+    trace: str | None
+    mode: int
+    outputs: int
+    aux: int
+    first_speed: int
+    third_speed: int
+    free_speed: int
+    free_limit: int
+    rpm: int
+    fault: int
+    torque: int
+    angle: int
+    speed: int
+    reverse: int
+    reverse_angle: float
+    reverse_limit: int
+    duration: int
+    tightening_type: int
+    first_angle: int
+    first_limit: int
+    seat: int
+    finish: int
+    hold: int
+    float_angle: int
+    slip_angle: int
+    start_ack_ms: int
+    reverse_steps: list[list[int]]
+    pickup_ok: bool
+    result: dict[str, str | float | int] | None
+
+
 class Controller:
     def __init__(self, limits, gate, prepare):
         self.limits, self.gate, self.prepare = limits, gate, prepare
@@ -156,7 +199,7 @@ class Controller:
         self.revision = secrets.randbits(48)
         self.ready_until = 0
         self.closing = False
-        self.data = {"task": 0, "busy": False, "uncertain": False, "note": "请先读取驱动器", "status": "未读取"}
+        self.data: DriveState = {"task": 0, "busy": False, "uncertain": False, "note": "请先读取驱动器", "status": "未读取"}
         self.worker = None
 
     def state(self):
@@ -165,7 +208,7 @@ class Controller:
                 self.data, limits=self.limits, revision=self.revision, ready=time.monotonic() < self.ready_until
             )
 
-    def update(self, **fields):
+    def update(self, **fields: Unpack[DriveState]):
         with self.lock:
             self.data.update(fields)
 

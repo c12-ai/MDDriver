@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from mddriver.e350 import drive, events, telemetry
+from tests import required
 
 
 class Device:
@@ -66,7 +67,7 @@ class DriveTests(unittest.TestCase):
         self.controller.submit(dict(action=action, **kwargs))
 
     def done(self):
-        self.controller.worker.join(3)
+        required(self.controller.worker).join(3)
         self.assertFalse(self.controller.state()["busy"])
         return self.controller.state()
 
@@ -204,8 +205,10 @@ class DriveTests(unittest.TestCase):
             self.link.values[drive.COUNT] = 1
             return "finished"
 
-        self.link.read = lambda reg, n: struct.pack(">HHIHH", 0, 501, 140, 707, 0)
-        with patch.object(self.controller, "watch", side_effect=complete):
+        with (
+            patch.object(self.link, "read", return_value=struct.pack(">HHIHH", 0, 501, 140, 707, 0), create=True),
+            patch.object(self.controller, "watch", side_effect=complete),
+        ):
             data = self.execute("tighten", torque=500, speed=200)
         self.assertEqual(data["result"]["torque"], 0.501)
         store.commit(self.limits["device"], 1, 1, 1)

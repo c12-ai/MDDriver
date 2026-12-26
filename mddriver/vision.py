@@ -160,6 +160,7 @@ class VisionCoordinator:
         if run.awaiting and event:
             data.update(current_capture=run.captures[-1], allowed_actions=run.awaiting["allowed"])
             deadline = run.deadline
+        assert self.webhooks is not None
         self.webhooks.emit(run.task_id, run.callback_url, event, data, deadline)
 
     def register(self, task_id: str, parameters: dict[str, Any], callback_url=None) -> None:

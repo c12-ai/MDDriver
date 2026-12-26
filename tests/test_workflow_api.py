@@ -13,6 +13,7 @@ from mddriver.modbus import ModbusClient, ModbusError
 from mddriver.programs import validate_program
 from mddriver.robot import RobotController
 from mddriver.web import DeviceService, WebServer
+from tests import required
 from tests.modbus_peer import FlexivSimulator
 from tests.seer_peer import SeerSimulator
 
@@ -118,7 +119,7 @@ class WorkflowApiTests(unittest.TestCase):
         model = self.robot.model
         model.run_seconds = 60
         at_start = []
-        owner = self.server.task_queue.tightening_owner
+        owner = required(self.server.task_queue).tightening_owner
         self.enterContext(patch("mddriver.execution.record_startup", lambda *args: at_start.append(owner(8))))
         first = self.enqueue("program", program_id=8, int2=1)
         waiting = self.enqueue("program", program_id=9, int2=1)
@@ -296,7 +297,7 @@ class WorkflowApiTests(unittest.TestCase):
     def test_recover_stale_navigation_only_after_timeout_and_safe_confirmation(self):
         runner = WorkflowExecution()
         runner.server = self.server
-        workflow = self.server.workflow
+        workflow = required(self.server.workflow)
         trip = workflow.record_navigation("LM1", "LM4", (self.robot_revision, self.agv_revision), None)
         self.assertEqual(self.recover([])[0], 409)
         with patch("mddriver.execution.monotonic", side_effect=[0, 301]), self.assertRaises(TimeoutError):

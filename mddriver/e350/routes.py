@@ -172,7 +172,7 @@ def mount_e350(app: FastAPI, runtime):
             raise HTTPException(403, "操作电脑未授权")
 
     def trusted(request):
-        return request.client.host == "127.0.0.1" or service.in_lan(request.client.host)
+        return request.client is not None and (request.client.host == "127.0.0.1" or service.in_lan(request.client.host))
 
     def history_admin(request):
         return service.admin is not None and trusted(request)
@@ -280,7 +280,7 @@ def mount_e350(app: FastAPI, runtime):
     @router.post("/history/delete")
     def delete(request: Request, selection: DeleteSelection):
         """Administrator only. Delete exactly the reviewed snapshot, retaining progress and audit."""
-        if not history_admin(request) or not hmac.compare_digest(
+        if request.client is None or not history_admin(request) or not hmac.compare_digest(
             request.headers.get("authorization", "").encode(), ("Bearer " + service.admin).encode()
         ):
             raise HTTPException(403, "管理员验证失败或未启用")

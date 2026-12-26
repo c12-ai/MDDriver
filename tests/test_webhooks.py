@@ -6,28 +6,37 @@ import secrets
 import tempfile
 import threading
 import unittest
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import time
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 from mddriver.vision import VisionCoordinator, VisionError
 from mddriver.webhook_store import Outbox
 from mddriver.webhooks import Webhooks
+from tests import required
 from tests.test_fastapi_sse import wait_until
+
+
+class ReceiverServer(ThreadingHTTPServer):
+    records: list[tuple[tuple[str, int], Message, bytes]]
+    codes: list[int | None]
 
 
 class Receiver(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass
 
     def do_POST(self):
+        server = cast(ReceiverServer, self.server)
         raw = self.rfile.read(int(self.headers["Content-Length"]))
-        self.server.records.append((self.client_address, self.headers, raw))
-        response = self.server.codes.pop(0) if self.server.codes else 204
+        server.records.append((self.client_address, self.headers, raw))
+        response = server.codes.pop(0) if server.codes else 204
         if response is None:
             self.close_connection = True
             return
@@ -40,7 +49,7 @@ class Receiver(BaseHTTPRequestHandler):
 
 def endpoint(case):
     tmp = case.enterContext(tempfile.TemporaryDirectory())
-    server = case.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Receiver))
+    server = case.enterContext(ReceiverServer(("127.0.0.1", 0), Receiver))
     server.records, server.codes = [], []
     worker = threading.Thread(target=server.serve_forever, args=(0.03,), daemon=True)
     worker.start()
@@ -133,7 +142,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.v.wait_decision("t", 1, lambda: None), first)
         self.v.finish("t", "completed", "done")
         self.assertEqual(self.v.submit_decision("t", 1, "pass", None, None), first)
-        self.assertEqual(len(self.v.view("t")["decisions"]), 1)
+        self.assertEqual(len(required(self.v.view("t"))["decisions"]), 1)
         self.assertIsNone(self.before["current_capture"]["received"])
 
     def test_negative_receipt_only_triggers_one_reshoot(self):
@@ -141,7 +150,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.v.ack_receipt("t", 1, False, None), first)
         with self.assertRaises(VisionError):
             self.v.submit_decision("t", 1, "pass", None, None)
-        self.assertEqual(len(self.v.view("t")["decisions"]), 1)
+        self.assertEqual(len(required(self.v.view("t"))["decisions"]), 1)
 
     def test_deadline_and_duplicate_ack(self):
         first = self.v.ack_receipt("t", 1, True, None)

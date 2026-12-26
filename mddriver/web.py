@@ -827,13 +827,19 @@ class DeviceService(WorkflowExecution):
         server = self.server
         workflow = server.workflow
         error = self._agv_error if self.path in AGV_POST else self._error
+        if workflow is None:
+            error(HTTPStatus.CONFLICT, "工作流未就绪")
+            return False
         if server.task_queue is not None and server.task_queue.has_active:
             error(HTTPStatus.CONFLICT, "任务执行中，连接配置已锁定")
             return False
         try:
             if server.connection.session_connected:
                 with server.operation:
-                    robot = server.connection.controller.read_status()
+                    controller = server.connection.controller
+                    if controller is None:
+                        raise StartRejected("请先连接机械臂")
+                    robot = controller.read_status()
                 if robot.running or robot.paused:
                     raise StartRejected("机械臂程序运行或暂停中，连接配置已锁定")
             if server.agv_connection.session_connected:
@@ -855,7 +861,7 @@ class DeviceService(WorkflowExecution):
         if set(payload) != {"connection_id"}:
             error(HTTPStatus.BAD_REQUEST, "仅允许保存当前已验证的连接，请只传 connection_id")
             return
-        if path is None or not connection.session_connected:
+        if path is None or not connection.session_connected or connection.controller is None:
             error(HTTPStatus.CONFLICT, "请先连接设备，并确认服务已指定对应的启动配置文件")
             return
         try:

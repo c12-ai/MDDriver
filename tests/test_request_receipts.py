@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from mddriver.task_queue import HISTORY_SIZE, QueueConflict
 from mddriver.web import MDDriverRuntime
+from tests import required
 
 
 class TaskReceipts(TestCase):
@@ -19,7 +20,7 @@ class TaskReceipts(TestCase):
 
     def test_eviction_and_restart_do_not_permit_a_second_dispatch(self):
         with MDDriverRuntime(managed=True, request_db=self.path) as runtime:
-            q = runtime.task_queue
+            q = required(runtime.task_queue)
             q.pause()
             first = q.submit(self.body)
             self.assertEqual(first, q.submit(self.body))
@@ -29,19 +30,19 @@ class TaskReceipts(TestCase):
             for n in range(HISTORY_SIZE):
                 q.cancel(q.submit(dict(self.body, request_id=str(n))).id)
             self.assertNotIn(first.id, {t["id"] for t in q.view()["history"]})
-            self.assertEqual(q.request_view("one")["id"], first.id)
+            self.assertEqual(required(q.request_view("one"))["id"], first.id)
             with self.assertRaises(QueueConflict):
                 q.submit(self.body)
             pending = q.submit(dict(self.body, request_id="pending"))
             old = q.view()["generation"]
         with MDDriverRuntime(managed=True, request_db=self.path) as runtime:
-            q = runtime.task_queue
+            q = required(runtime.task_queue)
             q.pause()
             self.assertNotEqual(old, q.view()["generation"])
-            self.assertEqual(q.request_view("one")["state"], "cancelled")
-            self.assertEqual(q.request_view("pending")["state"], "unknown")
-            self.assertEqual(q.task_view(pending.id)["task"]["request_id"], "pending")
-            self.assertEqual(q.request_view("one")["parameters"], first.parameters)
+            self.assertEqual(required(q.request_view("one"))["state"], "cancelled")
+            self.assertEqual(required(q.request_view("pending"))["state"], "unknown")
+            self.assertEqual(required(q.task_view(pending.id))["task"]["request_id"], "pending")
+            self.assertEqual(required(q.request_view("one"))["parameters"], first.parameters)
             for rid in ("one", "pending"):
                 with self.assertRaises(QueueConflict):
                     q.submit(dict(self.body, request_id=rid))
@@ -49,7 +50,7 @@ class TaskReceipts(TestCase):
 
     def test_storage_error_does_not_enqueue(self):
         with MDDriverRuntime(managed=True, request_db=self.path) as runtime:
-            q = runtime.task_queue
+            q = required(runtime.task_queue)
             q.pause()
             with (
                 patch.object(runtime.request_store, "register", side_effect=sqlite3.OperationalError),
@@ -61,7 +62,7 @@ class TaskReceipts(TestCase):
 
     def test_result_write_failure_holds_subsequent_tasks(self):
         with MDDriverRuntime(managed=True, request_db=self.path) as runtime:
-            q = runtime.task_queue
+            q = required(runtime.task_queue)
             q.pause()
             first = q.submit(self.body)
             with (

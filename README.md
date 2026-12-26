@@ -517,6 +517,7 @@ curl -fsS "$MD_API/api/v1/vision-tasks/$TASK?wait_state=completed&timeout=60"
 ## 本机验证
 
 ```bash
+uv run --locked --with ty==1.5.0 ty check --error-on-warning
 uv run --locked python -m unittest discover -s tests -v
 ```
 
