@@ -123,7 +123,8 @@ class WorkflowExecution:
         assert workflow is not None
         self._task_progress(f"程序 {program_id} 已启动，等待完成反馈")
         try:
-            self._wait_until_program_stops(f"程序 {program_id}", 300)
+            timeout = 1000 if program_id in ASSEMBLY_PROGRAMS else 300
+            self._wait_until_program_stops(f"程序 {program_id}", timeout)
         except Exception:
             workflow.invalidate_completion()
             raise

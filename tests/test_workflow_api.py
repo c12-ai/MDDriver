@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from threading import Event, Thread
 from time import monotonic, sleep
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mddriver.agv import AgvConfig, AgvController, AgvRejected, sdk_available
 from mddriver.config import STATUS_ADDRESS, STATUS_REGISTER_COUNT, Inputs, RobotConfig
@@ -15,6 +15,21 @@ from mddriver.robot import RobotController
 from mddriver.web import DeviceService, WebServer
 from tests.modbus_peer import FlexivSimulator
 from tests.seer_peer import SeerSimulator
+
+
+class CompletionTimeoutTests(unittest.TestCase):
+    def test_only_assembly_programs_get_extended_completion_timeout(self):
+        runner = WorkflowExecution()
+        runner.server = Mock()
+        with patch.object(runner, "_wait_until_program_stops") as wait:
+            for pid in range(1, 18):
+                with self.subTest(program_id=pid):
+                    wait.reset_mock()
+                    runner._wait_for_program_completion(pid)
+                    wait.assert_called_once_with(f"程序 {pid}", 1000 if pid in (15, 16, 17) else 300)
+            wait.reset_mock()
+            runner._wait_for_idle()
+            wait.assert_called_once_with("IDLE", 120)
 
 
 @unittest.skipUnless(sdk_available(), "flexiv_amr SDK wheel is not installed")
