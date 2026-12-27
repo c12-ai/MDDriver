@@ -79,7 +79,7 @@ class SimulatedE350(StreamRequestHandler):
 
 
 class E350ApiTests(unittest.TestCase):
-    def robot_fixture(self):
+    def robot_fixture(self, *, max_nm="1.000"):
         peer = self.enterContext(FlexivSimulator())
         robot = RobotController(RobotConfig(host="127.0.0.1", port=peer.port))
         robot.connect()
@@ -89,7 +89,9 @@ class E350ApiTests(unittest.TestCase):
         self.model = peer.model
         self.model.motor_on = True
         self.model._running_until = time.monotonic() + 60
-        self.assertEqual(self.call("/e350/api/connection", self.settings())[0], 200)
+        settings = self.settings()
+        settings["control"]["torque_max_nm"] = max_nm
+        self.assertEqual(self.call("/e350/api/connection", settings)[0], 200)
         self.auto = self.server.e350.handshake
         self.device = self.gateway.device
 
@@ -256,7 +258,7 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(self.device.writes, [(drive.DI, drive.OFF)])
 
     def test_pickup_does_not_query_agv_or_depend_on_its_session(self):
-        self.robot_fixture()
+        self.robot_fixture(max_nm="1.400")
         self.model.plan_id = 15
         self.arm(pickup={"speed": -60, "limit": 150, "duration_ms": 2000})
         self.phase("ready")
@@ -604,6 +606,40 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(history["missed"], 0)
         self.assertEqual(self.device.writes.count((drive.DI, drive.FORWARD)), 8)
 
+    def test_assembly_torque_follows_robot_plan_and_preserves_default(self):
+        self.robot_fixture(max_nm="1.600")
+        self.arm(torque=500)
+        self.phase("ready")
+        targets = self.call("/e350/api/status")[1]["handshake"]["program_torque_nm"]
+        self.assertEqual(targets, {"15": 1.4, "16": 1.6, "17": 1.6})
+        for pid, target in ((15, 1400), (16, 1600), (17, 1600), (15, 1400), (2, 500)):
+            self.model.plan_id = pid
+            for measured in (target - 1, target):
+                self.gateway.result_torque = measured
+                self.model.coils[32] = True
+                self.phase("done")
+                self.assertEqual(self.device.values[drive.TORQUE], target)
+                self.assertIs(self.auto.state()["ok"], measured >= target)
+                row = self.call("/e350/api/history")[1]["rows"][0]
+                self.assertEqual(row["target_torque"], target / 1000)
+                self.assertEqual(row["torque"], measured / 1000)
+                self.assertIs(row["ok"], measured >= target)
+                self.model.coils[32] = False
+                self.phase("ready")
+        self.assertEqual(self.auto.targets["torque"], 500)
+
+    def test_assembly_torque_outside_authorized_limits_never_starts(self):
+        self.robot_fixture(max_nm="1.400")
+        self.model.plan_id = 16
+        self.arm(torque=1400)
+        self.phase("ready")
+        self.model.coils[32] = True
+        self.phase("done")
+        self.assertFalse(self.auto.state()["ok"])
+        self.assertIn("扭矩", self.auto.state()["note"])
+        self.assertFalse(self.device.writes)
+        self.assertEqual(self.call("/e350/api/history")[1]["total"], 0)
+
     def test_job_progress_binds_automatic_attempts_by_task_and_screw(self):
         from mddriver import agv
         from mddriver.web import AgvConnection
@@ -624,7 +660,9 @@ class E350ApiTests(unittest.TestCase):
         self.server.progress_enabled = True
         self.model = peer.model
         self.model.progress = (3, 1, 3, 5, 4, 3, 2, 3)
-        self.assertEqual(self.call("/e350/api/connection", self.settings())[0], 200)
+        settings = self.settings()
+        settings["control"]["torque_max_nm"] = "1.600"
+        self.assertEqual(self.call("/e350/api/connection", settings)[0], 200)
         self.auto = self.server.e350.handshake
         self.addCleanup(self.auto.close)
         self.arm(torque=500)
@@ -635,7 +673,7 @@ class E350ApiTests(unittest.TestCase):
         for code in (10, 100, 102):
             self.model.progress = (10, 10, 10, code, 10, 10, 10, 10)
             wait_until(lambda code=code: self.server.progress.view["io"] == [code, 10])
-        for screw, torque, passed in [(0, 410, False), *((i, 530, True) for i in range(6))]:
+        for screw, torque, passed in [(0, 1599, False), *((i, 1600, True) for i in range(6))]:
             self.gateway.result_torque = torque
             self.model.progress = (3, 1, 3, screw, 3, 3, 2, 3)
             self.model.coils[32] = True
@@ -659,9 +697,9 @@ class E350ApiTests(unittest.TestCase):
         self.assertEqual(view["phase"], "completed")
         self.assertEqual(view["passed"], [1, 2, 3, 4, 5, 6])
         self.assertEqual([a["point"] for a in view["attempts"]], [1, 1, 2, 3, 4, 5, 6])
-        self.assertEqual([a["torque"] for a in view["attempts"][:2]], [0.410, 0.530])
+        self.assertEqual([a["torque"] for a in view["attempts"][:2]], [1.599, 1.600])
         self.assertEqual(view["attempts"][0]["result"], "扭矩不足")
-        self.assertEqual(view["attempts"][1]["target"], 0.5)
+        self.assertEqual(view["attempts"][1]["target"], 1.6)
         self.assertEqual({r for r in self.model.reads if r[0] == 3 and r[1] >= 220}, {(3, 238, 4)})
 
     def test_robot_low_torque_overrides_normal_code_for_feedback_and_history(self):
@@ -1071,7 +1109,7 @@ class E350ApiTests(unittest.TestCase):
                 "angle": 72000,
                 "speed": 600,
                 "free_duration_ms": 4000,
-                "bounds": {"torque_min_nm": "1.400", "torque_max_nm": "1.400", "max_rpm": 2000},
+                "bounds": {"torque_min_nm": "1.400", "torque_max_nm": "1.600", "max_rpm": 2000},
             },
         )
         self.assertIsNone(info["handshake"]["torque"])

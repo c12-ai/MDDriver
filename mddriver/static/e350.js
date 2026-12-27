@@ -236,6 +236,13 @@ function renderSettings(next, keepDraft = false) {
     done:'等待应答', ack_timeout:'应答超时', fault:'需核对'};
   set('auto-state', auto.manual_debug ? '手动调试' : auto.stopped ? '已停止' : phases[auto.phase]);
   $('auto-state').dataset.state = ['fault','ack_timeout'].includes(auto.phase) ? 'error' : auto.enabled ? 'online' : '';
+  const targets = Object.entries(auto.program_torque_nm || {});
+  set('auto-targets', targets.length ? '自动拧紧固定目标 · ' +
+    targets.map(([pid, value]) => {
+      const blocked = info.limits && (value * 1000 < info.limits.minimum || value * 1000 > info.limits.maximum);
+      return '程序 ' + pid + '：' + value.toFixed(3) + ' N·m' + (blocked ? '（超出本站限值，禁止启动）' : '');
+    }).join('　') +
+    '。上方扭矩用于手动调试和其他程序。' : '');
   const bit = name => auto[name] == null ? '—' : Number(auto[name]);
   set('auto-lines', 'BitOut32 REQ ' + bit('req') + '　BitIn32 BUSY ' + bit('busy') +
     '　BitIn33 DONE ' + bit('done') + '　BitIn34 OK ' + bit('ok'));
@@ -557,7 +564,7 @@ for (const action of ['save','enable']) {
       robot_revision:info.robot_revision, revision:info.revision};
     if (body.manual_entry && !validEntry(body, body.manual_entry)) return;
     const entry = body.manual_entry;
-    const summary = '保存默认值到配置文件\n' + describe(body) +
+    const summary = '保存默认值到配置文件\n' + describe(body) + '\n' + $('auto-targets').textContent +
       '\n手动入牙 · ' + (entry ? entry.speed + ' rpm · ' + entry.angle/10 + '° · ' + nm(entry.limit) + ' N·m' : '沿用驱动器') +
       '\n认帽 · ' + body.pickup.speed + ' rpm · ' + nm(body.pickup.limit) + ' N·m · ' + body.pickup.duration_ms +
       ' ms\n自由运行 · ' + body.free_duration_ms + ' ms\n机器人认帽 · ' + (body.pickup_enabled ? '启用' : '关闭');
@@ -567,7 +574,7 @@ for (const action of ['save','enable']) {
         ' · 超时 ' + body.timeout_ms + ' ms。第一步、第三步超过设定转速时会降至 ' + body.speed +
         ' rpm。请确认 BitOut32、BitIn32–34 映射和通信参数。新的请求会启动电批。' +
         (body.pickup_enabled ? '\n请核对 BitOut33 和 BitIn35–37。保持请求转动，撤销即停。' : ''));
-    } else if (confirm(summary + '\n拧紧目标与机器人共用。执行时第一、三步超出设定转速将自动降速。'
+    } else if (confirm(summary + '\n执行时第一、三步超出设定转速将自动降速。'
       + (info.handshake.manual_debug ? '退出调试后使用新参数。' : '保存后将自动核对握手。'))) {
       send('handshake', body);
     }

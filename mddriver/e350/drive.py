@@ -486,6 +486,8 @@ class Controller:
             events.emit("pickup_verified", speed=speed, limit=limit, duration_ms=body["duration_ms"])
             return body["duration_ms"] / 1000
         if op == "tighten":
+            if not self.limits["minimum"] <= body["torque"] <= self.limits["maximum"]:
+                raise ValueError(f"目标扭矩 {body['torque'] / 1000:.3f} N·m 超出本站限值，未启动")
             if link.value(0x20F1) & 0x0B:
                 raise ValueError("物理启动输入未释放")
             if (

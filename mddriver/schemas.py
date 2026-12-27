@@ -499,6 +499,7 @@ class JobDriverView(Reply):
 class JobProgressView(Reply):
     task_id: str | None
     program_id: Literal[15, 16, 17]
+    target_torque: float = Field(description="本程序自动拧紧目标扭矩，单位 N·m。")
     phase: Literal["waiting", "running", "paused", "attention", "stale", "finishing", "completed", "unknown"]
     note: str
     elapsed: int = Field(description="本轮已用秒数。")

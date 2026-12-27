@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from .config import OUTPUT_INT_BASE
 from .modbus import ModbusClient
+from .programs import ASSEMBLY_TORQUE_MNM
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ class JobProgress:
             else None,
             "task_id": self.task_id,
             "program_id": self.program,
+            "target_torque": ASSEMBLY_TORQUE_MNM[self.program] / 1000,
             "phase": phase,
             "note": note,
             "elapsed": int(monotonic() - self.started),

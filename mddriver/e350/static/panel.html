@@ -124,7 +124,7 @@
                 </div>
               </form>
               <p id="e350-compare" class="device-note"></p>
-              <p id="e350-direct-note" class="device-note" hidden>目标参数供手动和机器人共用。只写变化值，读回后启动。</p>
+              <p id="e350-direct-note" class="device-note" hidden>自动拧紧时程序 15–17 使用各自的固定扭矩，角度与速度沿用已保存值。只写变化值，读回后启动。</p>
               <div class="queue-actions">
                 <button type="button" class="button start-button" id="e350-tighten" disabled>下发并拧紧</button>
                 <button type="button" class="button refresh-button" id="e350-use-current" disabled>读取并填入当前值</button>
@@ -170,6 +170,7 @@
             <button class="button refresh-button" type="button" id="e350-auto-disable" hidden>进入手动调试</button>
             <button class="button start-button" type="button" id="e350-auto-return" hidden>退出调试并恢复自动握手</button>
           </div>
+          <p class="device-note" id="e350-auto-targets"></p>
           <p class="device-note" id="e350-auto-lines"></p>
           <p class="device-note" id="e350-pickup-lines"></p>
           <p class="device-note" id="e350-auto-note"></p>

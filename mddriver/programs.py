@@ -38,7 +38,9 @@ PROGRAMS = {
     17: Program("背板锁付", "LM1"),
 }
 
-ASSEMBLY_PROGRAMS = (15, 16, 17)
+# E350 torque registers and result comparisons use integer millinewton-metres.
+ASSEMBLY_TORQUE_MNM = {15: 1400, 16: 1600, 17: 1600}
+ASSEMBLY_PROGRAMS = tuple(ASSEMBLY_TORQUE_MNM)
 PROGRAM_SHORTCUTS = {f"/api/tasks/program-{pid}": pid for pid in ASSEMBLY_PROGRAMS}
 
 # Programs whose robot plan waits for a camera handshake; they run as `vision` tasks.

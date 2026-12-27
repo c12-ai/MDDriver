@@ -72,7 +72,7 @@
         tag('b', '电批 · ' + (driver?.status || '无数据')),
         tag('span', result ? '最近一次 · 第 ' + result.point + ' 颗 · ' + (result.ok ? 'OK' : 'NG') +
           ' · ' + result.result + ' · 实测 ' + torque(result.torque) + ' / 目标 ' + torque(result.target)
-          : driver?.note || '暂无本轮拧紧结果'));
+          : '目标 ' + torque(job.target_torque) + ' · ' + (driver?.note || '暂无本轮拧紧结果')));
       rows.push(row);
     }
     panel.replaceChildren(...rows);

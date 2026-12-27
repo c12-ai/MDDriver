@@ -138,6 +138,11 @@ class ProgressTests(unittest.TestCase):
     def test_demo_values_completion_and_retry(self):
         for pid, total, final in [(15, 2, [3, 1, 3]), (16, 3, [3, 2, 3]), (17, 6, [5, 4])]:
             frames = demo_frames(pid)
+            target = 1.4 if pid == 15 else 1.6
+            self.assertEqual(frames[0]["target_torque"], target)
+            for attempt in frames[-1]["attempts"]:
+                self.assertEqual(attempt["target"], target)
+                self.assertEqual(attempt["ok"], attempt["torque"] >= target)
             self.assertEqual([f["calibration"] for f in frames[:3]], ["initializing", "calibrating", "completed"])
             self.assertTrue(all(f["point"] is None for f in frames[:3]))
             if pid != 17:

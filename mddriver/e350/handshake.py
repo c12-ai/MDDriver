@@ -4,6 +4,7 @@ import threading
 import time
 from contextlib import closing
 
+from ..programs import ASSEMBLY_TORQUE_MNM
 from . import drive, events
 
 REQ = 32
@@ -67,6 +68,7 @@ class Handshake:
                 stopped=self.stop.is_set() and not self.manual_debug,
                 timeout_ms=self.timeout_ms,
                 pickup=self.pickup,
+                program_torque_nm={str(pid): value / 1000 for pid, value in ASSEMBLY_TORQUE_MNM.items()},
                 **self.targets,
             )
 
@@ -224,7 +226,11 @@ class Handshake:
                 events.emit("guard_interrupted", withdrawn=withdrawn, error=type(exc).__name__)
                 raise drive.Cancelled() from None
 
-        targets = self.pickup if pickup else {**self.targets, "cap_steps": self.cap_steps}
+        if pickup:
+            targets = self.pickup
+        else:
+            torque = ASSEMBLY_TORQUE_MNM.get(plan, self.targets["torque"])
+            targets = {**self.targets, "torque": torque, "cap_steps": self.cap_steps}
         state = self.service.controller.robot_action(action, targets, deadline, guard)
         if state["uncertain"]:
             raise RuntimeError("停机未确认，保留 BUSY。请现场排查并执行停止核对")

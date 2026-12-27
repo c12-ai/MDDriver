@@ -15,6 +15,7 @@ def demo_frames(program: int) -> list[dict]:
         "note": "模拟电批",
     }
     job = JobProgress(program, None, None, lambda: None, calibration_required=True, driver_state=driver.copy)
+    target = job.view["target_torque"]
     frames = []
     elapsed = 0
 
@@ -43,9 +44,9 @@ def demo_frames(program: int) -> list[dict]:
             driver.update(status="拧紧中", phase="running", busy=True, action="tighten")
             emit(signal(screw, 2), 4)
             result = {
-                "torque": (1.205, 1.212, 1.208, 1.218, 1.204, 1.211)[screw] if passed else 0.980,
+                "torque": round(target + (5, 12, 8, 18, 4, 11)[screw] / 1000, 3) if passed else 0.980,
                 "angle": 167 + screw * 3 if passed else 132,
-                "target_torque": 1.2,
+                "target_torque": target,
                 "result": "正常" if passed else "扭矩不足",
                 "ok": passed,
             }

@@ -44,7 +44,7 @@ def process_defaults(settings):
         "free_duration_ms": duration,
         "bounds": {
             "torque_min_nm": settings.get("torque_min_nm", "1.400"),
-            "torque_max_nm": settings.get("torque_max_nm", "1.400"),
+            "torque_max_nm": settings.get("torque_max_nm", "1.600"),
             "max_rpm": settings.get("max_rpm", 2000),
         },
     }
